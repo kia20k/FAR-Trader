@@ -1,355 +1,246 @@
 <!doctype html>
+
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#08111f">
 <link rel="manifest" href="./manifest.webmanifest">
-<title>FAR Trader V6.8</title>
+<title>FAR Trader V8.1</title>
 <style>
 :root{
- --bg:#08111f;
- --panel:#101d30;
- --line:#23364e;
- --txt:#e8f0fa;
- --muted:#91a4ba;
- --green:#24d18b;
- --red:#ff6677;
- --gold:#ffca66;
+ --bg:#08111f;--panel:#101d30;--line:#23364e;
+ --txt:#e8f0fa;--muted:#91a4ba;
+ --green:#24d18b;--red:#ff6677;--gold:#ffca66;
 }
 *{box-sizing:border-box}
-body{
- margin:0;
- background:var(--bg);
- color:var(--txt);
- font:14px system-ui,Tahoma,Arial;
-}
-main{max-width:900px;margin:auto;padding:12px}
-.top,.panel,.card{
- background:var(--panel);
- border:1px solid var(--line);
- border-radius:14px;
- padding:12px;
- margin-bottom:10px;
-}
-h1{font-size:20px;margin:0 0 5px}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px system-ui,Tahoma,Arial}
+main{max-width:950px;margin:auto;padding:12px}
+.top,.panel,.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px;margin-bottom:10px}
+h1{font-size:21px;margin:0 0 5px}
+h3{margin:0;font-size:17px}
 .sub,.muted{color:var(--muted);font-size:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .grow{flex:1}
-.stat{
- flex:1;
- min-width:100px;
- background:#0b1728;
- border:1px solid var(--line);
- border-radius:10px;
- padding:9px;
- text-align:center;
-}
-.stat b{display:block;font-size:20px}
-button{
- border:0;
- border-radius:10px;
- padding:11px 14px;
- background:#2367c9;
- color:white;
- font-weight:700;
-}
+.stat{flex:1;min-width:95px;background:#0b1728;border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center}
+.stat b{display:block;font-size:21px;margin-top:4px}
+button{border:0;border-radius:10px;padding:11px 14px;background:#2367c9;color:white;font-weight:700}
 button.secondary{background:#26384f}
 button.gold{background:#8c641b}
 button:disabled{opacity:.5}
-select{
- background:#0b1728;
- color:var(--txt);
- border:1px solid var(--line);
- padding:10px;
- border-radius:9px;
-}
-#status{
- padding:9px;
- border-radius:9px;
- background:#0b1728;
- margin-top:8px;
-}
-.good{color:var(--green)}
-.bad{color:var(--red)}
-.grid{
- display:grid;
- grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
- gap:9px;
-}
-.card h3{margin:0 0 8px;font-size:16px}
-.pill{
- font-size:11px;
- border-radius:20px;
- padding:4px 8px;
- background:#24364d;
-}
-.buy{color:var(--green)}
-.sell{color:var(--red)}
-.wait{color:var(--gold)}
-.kv{
- display:grid;
- grid-template-columns:1fr 1fr;
- gap:5px;
- margin-top:8px;
- color:var(--muted);
- font-size:12px;
-}
-.kv b{color:var(--txt);font-weight:600}
-.foot{font-size:11px;color:var(--muted);line-height:1.8}
+select{background:#0b1728;color:var(--txt);border:1px solid var(--line);padding:10px;border-radius:9px}
+#status{padding:10px;border-radius:9px;background:#0b1728;margin-top:10px;overflow-wrap:anywhere}
+.good{color:var(--green)}.bad{color:var(--red)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:9px}
+.pill{font-size:11px;border-radius:20px;padding:5px 9px;background:#24364d}
+.buy{color:var(--green)}.sell{color:var(--red)}.wait{color:var(--gold)}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;color:var(--muted);font-size:12px}
+.kv b{color:var(--txt);font-weight:600;direction:ltr;display:inline-block}
+.pricebox{background:#0b1728;border-radius:10px;padding:9px;margin-top:10px}
+.targets{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:9px}
+.target{background:#0b1728;border-radius:9px;padding:8px;text-align:center;font-size:11px;color:var(--muted)}
+.target b{display:block;color:var(--green);direction:ltr;margin-top:4px}
+.foot{font-size:11px;color:var(--muted);line-height:1.9}
+.special{border-color:#b58a36}
+.badge{color:var(--gold);font-size:11px}
 </style>
 </head>
 <body>
-<main>
-
-<section class="top">
+<main><section class="top">
  <div class="row">
   <div class="grow">
-   <h1>FAR Trader V6.8 🚀</h1>
-   <div class="sub">
-    Bybit Futures Scanner · 1H Trend / 15M Structure / 5M Entry
-   </div>
+   <h1>FAR Trader V8.1 🚀</h1>
+   <div class="sub">Bybit USDT Futures Scanner · 1H Trend / 15M Structure / 5M Entry</div>
   </div>
   <span class="pill">Signal Only</span>
  </div>
- <div id="status">در حال اتصال به سرور...</div>
-</section>
-
-<section class="panel">
+ <div id="status">در حال اتصال به سرور V8.0...</div>
+</section><section class="panel">
  <div class="row">
-  <div class="stat">
-   <span class="muted">نمادهای کشف‌شده</span>
-   <b id="symbols">—</b>
-  </div>
-  <div class="stat">
-   <span class="muted">سیگنال‌ها</span>
-   <b id="signals">—</b>
-  </div>
-  <div class="stat">
-   <span class="muted">ویژه</span>
-   <b id="special">—</b>
-  </div>
+  <div class="stat"><span class="muted">نمادهای بررسی‌شده</span><b id="symbols">—</b></div>
+  <div class="stat"><span class="muted">سیگنال‌های فعال</span><b id="signals">—</b></div>
+  <div class="stat"><span class="muted">سیگنال ویژه</span><b id="special">—</b></div>
  </div>
-
- <div class="row" style="margin-top:10px">
-  <button id="refresh">اسکن / بروزرسانی</button>
-  <button id="notify" class="secondary">فعال‌سازی اعلان</button>
+ <div class="row" style="margin-top:12px">
+  <button id="refresh">🔄 بروزرسانی</button>
+  <button id="notify" class="secondary">🔔 فعال‌سازی اعلان</button>
   <button id="test" class="gold">آزمایش اعلان</button>
  </div>
-
- <div class="row" style="margin-top:10px">
-  <label>
-   تعداد نمادهای بررسی:
+ <div class="row" style="margin-top:12px">
+  <label>تعداد نمادها:
    <select id="limit">
-    <option>10</option>
-    <option selected>20</option>
-    <option>30</option>
-    <option>50</option>
+    <option>10</option><option selected>20</option><option>30</option><option>50</option>
    </select>
   </label>
   <span class="muted">بروزرسانی هر ۶۰ ثانیه</span>
  </div>
-</section>
-
-<section class="panel">
+</section><section class="panel">
  <div class="row">
-  <b class="grow">سیگنال‌های تأییدشده</b>
+  <b class="grow">سیگنال‌های بازار</b>
   <span id="updated" class="muted">—</span>
  </div>
-</section>
-
-<section id="cards" class="grid"></section>
-
-<section class="panel foot">
+</section><section id="cards" class="grid">
+ <div class="card">در حال دریافت اطلاعات...</div>
+</section><section class="panel foot">
  <b>راهنمای FAR Trader</b><br>
  روند اصلی: یک‌ساعته<br>
  ساختار بازار: پانزده‌دقیقه<br>
  نقطه ورود: پنج‌دقیقه<br>
+ حد ضرر: SL | اهداف سود: TP1، TP2 و TP3<br>
  امتیاز، میزان تطبیق شروط فنی است و احتمال برد یا تضمین سود نیست.<br>
- این نسخه فقط تحلیل و اعلان انجام می‌دهد و سفارش واقعی ثبت نمی‌کند.
-</section>
-
-</main>
-
-<script>
+ این برنامه فقط تحلیل و اعلان انجام می‌دهد و سفارش واقعی ثبت نمی‌کند.
+</section></main><script>
+const API="https://far-trader-v68.onrender.com";
 const $=id=>document.getElementById(id);
-
 let current=[];
+let lastUpdate=null;
 
 async function api(path,opts={}){
- const r=await fetch(path,opts);
- const j=await r.json();
-
- if(!r.ok||j.ok===false){
-  throw Error(j.error||`HTTP ${r.status}`);
- }
-
- return j;
+ const response=await fetch(API+path,opts);
+ const text=await response.text();
+ let data;
+ try{data=JSON.parse(text)}
+ catch(e){throw Error("پاسخ سرور JSON نیست: "+text.slice(0,100))}
+ if(!response.ok)throw Error(data.error||"HTTP "+response.status);
+ return data;
 }
 
-function money(x){
- const n=Number(x);
- return Number.isFinite(n)
- ?n.toLocaleString("en-US",{maximumFractionDigits:6})
- :"—";
+function money(value){
+ const n=Number(value);
+ return Number.isFinite(n)&&n!==0
+ ?n.toLocaleString("en-US",{maximumFractionDigits:8})
+ :(n===0?"—":"—");
+}
+
+function trendName(value){
+ if(value==="BULLISH")return "صعودی";
+ if(value==="BEARISH")return "نزولی";
+ if(value==="NEUTRAL")return "خنثی";
+ return value||"—";
 }
 
 function render(data){
+ current=Array.isArray(data.signals)?data.signals:[];
+ const active=current.filter(x=>x.side==="BUY"||x.side==="SELL");
+ const special=active.filter(x=>Number(x.score)>=90);
 
- current=data.signals||[];
-
- $("symbols").textContent=data.discovered??"—";
-
- $("signals").textContent=
- current.filter(x=>x.side!=="WAIT").length;
-
- $("special").textContent=
- current.filter(x=>x.score>=90&&x.side!=="WAIT").length;
-
- $("updated").textContent=data.updated
- ?new Date(data.updated).toLocaleTimeString("fa-IR")
+ $("symbols").textContent=data.count??data.symbols??"—";
+ $("signals").textContent=active.length;
+ $("special").textContent=special.length;
+ $("updated").textContent=data.lastScan
+ ?new Date(data.lastScan).toLocaleTimeString("fa-IR")
  :"—";
 
- $("cards").innerHTML=current.map(x=>`
- <article class="card">
-  <div class="row">
-   <h3 class="grow">${x.symbol}</h3>
-   <span class="pill">${x.category}</span>
-  </div>
+ const sorted=[...current].sort((a,b)=>{
+  const aa=a.side==="WAIT"?0:1;
+  const bb=b.side==="WAIT"?0:1;
+  return bb-aa||Number(b.score)-Number(a.score);
+ });
 
-  <div class="${
-   x.side==="BUY"?"buy":
-   x.side==="SELL"?"sell":"wait"
-  }">
-   <b>${
-    x.side==="BUY"?"خرید":
-    x.side==="SELL"?"فروش":"انتظار"
-   } · ${x.score}/100</b>
-  </div>
-
-  <div class="kv">
-   <span>قیمت <b>${money(x.price)}</b></span>
-   <span>روند ۱ساعته <b>${x.trend}</b></span>
-   <span>ورود <b>${money(x.entry)}</b></span>
-   <span>حد ضرر <b>${money(x.sl)}</b></span>
-   <span>هدف اول <b>${money(x.tp1)}</b></span>
-   <span>هدف دوم <b>${money(x.tp2)}</b></span>
-   <span>حجم ۲۴ساعته <b>${money(x.turnover)}</b></span>
-   <span>تأیید <b>${x.confirmation}</b></span>
-  </div>
-
-  <div class="foot">${x.reason||""}</div>
- </article>
- `).join("")||
- '<div class="card">هنوز سیگنال تأییدشده‌ای وجود ندارد.</div>';
+ $("cards").innerHTML=sorted.map(x=>{
+  const side=x.side||"WAIT";
+  const isBuy=side==="BUY";
+  const isSell=side==="SELL";
+  const activeSignal=isBuy||isSell;
+  const specialSignal=activeSignal&&Number(x.score)>=90;
+  return `
+  <article class="card ${specialSignal?"special":""}">
+   <div class="row">
+    <h3 class="grow">${x.symbol||"—"}</h3>
+    ${specialSignal?'<span class="badge">⭐ سیگنال ویژه</span>':""}
+    <span class="pill">${Number(x.score)||0}/100</span>
+   </div>
+   <div class="${isBuy?"buy":isSell?"sell":"wait"}" style="margin-top:9px">
+    <b>${isBuy?"🟢 خرید BUY":isSell?"🔴 فروش SELL":"🟡 انتظار WAIT"}</b>
+   </div>
+   <div class="pricebox">
+    قیمت فعلی: <b>${money(x.price)}</b>
+    <span class="muted"> | ورود پیشنهادی: </span>
+    <b>${money(x.entry)}</b>
+   </div>
+   <div class="kv">
+    <span>روند ۱ ساعته: <b>${trendName(x.trend1H)}</b></span>
+    <span>روند ۱۵ دقیقه: <b>${trendName(x.trend15M)}</b></span>
+    <span>روند ۵ دقیقه: <b>${trendName(x.trend5M)}</b></span>
+    <span>RSI پانزده دقیقه: <b>${money(x.rsi15M)}</b></span>
+    <span>حجم قوی: <b>${x.volumeStrong?"بله":"خیر"}</b></span>
+    <span>پولبک تأیید: <b>${x.pullbackConfirmed?"بله":"خیر"}</b></span>
+    <span>تأیید کندل: <b>${x.candleConfirmed?"بله":"خیر"}</b></span>
+    <span>تغییر ۲۴ ساعت: <b>${money(x.change24h)}%</b></span>
+   </div>
+   <div class="kv">
+    <span>حد ضرر SL: <b>${money(x.stopLoss)}</b></span>
+    <span>نسبت ریسک به سود: <b>${money(x.riskReward)}</b></span>
+   </div>
+   <div class="targets">
+    <div class="target">هدف اول TP1<b>${money(x.takeProfit1)}</b></div>
+    <div class="target">هدف دوم TP2<b>${money(x.takeProfit2)}</b></div>
+    <div class="target">هدف سوم TP3<b>${money(x.takeProfit3)}</b></div>
+   </div>
+   <div class="foot" style="margin-top:10px">
+    حمایت: ${money(x.support)} | مقاومت: ${money(x.resistance)}
+    <br>${activeSignal?"سیگنال فعال؛ پیش از هر تصمیم، قیمت و شرایط بازار را دوباره بررسی کن.":"شرایط ورود کامل نیست؛ فعلاً معامله‌ای انجام نده."}
+   </div>
+  </article>`;
+ }).join("")||'<div class="card">هنوز اطلاعاتی برای نمایش وجود ندارد.</div>';
 }
 
 async function refresh(){
-
  $("refresh").disabled=true;
-
+ $("status").textContent="در حال دریافت اطلاعات از سرور...";
  try{
-
-  const d=await api(
-   "/api/signals?limit="+$("limit").value
-  );
-
-  render(d);
-
-  $("status").innerHTML=
-   '<span class="good">● متصل به سرور</span>';
-
- }catch(e){
-
-  $("status").innerHTML=
-   '<span class="bad">● خطا در اتصال:</span> '+e.message;
-
+  const data=await api("/api/signals");
+  render(data);
+  $("status").innerHTML='<span class="good">● اتصال موفق به سرور V8.0</span>';
+ }catch(error){
+  $("status").innerHTML='<span class="bad">● خطا در اتصال: '+error.message+'</span>';
  }finally{
-
   $("refresh").disabled=false;
-
  }
 }
 
 async function enablePush(){
-
- if(!("serviceWorker"in navigator)||
-    !("PushManager"in window)){
+ if(!("serviceWorker"in navigator)||!("PushManager"in window)||!("Notification"in window)){
   alert("این مرورگر اعلان Push را پشتیبانی نمی‌کند.");
   return;
  }
-
- if(!("Notification"in window)){
-  alert("اعلان مرورگر پشتیبانی نمی‌شود.");
-  return;
- }
-
- const perm=await Notification.requestPermission();
-
- if(perm!=="granted"){
-  alert("اجازه اعلان داده نشد.");
-  return;
- }
-
  try{
-
+  const permission=await Notification.requestPermission();
+  if(permission!=="granted")throw Error("اجازه اعلان داده نشد.");
   const cfg=await api("/api/push/key");
-
-  if(!cfg.publicKey){
-   throw Error("کلید Push روی سرور تنظیم نشده است.");
-  }
-
-  const reg=await navigator.serviceWorker.register("./sw.js");
-
-  const sub=await reg.pushManager.subscribe({
-   userVisibleOnly:true,
-   applicationServerKey:Uint8Array.from(
-    atob(cfg.publicKey.replace(/-/g,"+").replace(/_/g,"/")),
-    c=>c.charCodeAt(0)
-   )
+  if(!cfg.publicKey)throw Error("کلید اعلان روی سرور تنظیم نشده است.");
+  const registration=await navigator.serviceWorker.register("./sw.js");
+  const key=cfg.publicKey.replace(/-/g,"+").replace(/_/g,"/");
+  const padding="=".repeat((4-key.length%4)%4);
+  const applicationKey=Uint8Array.from(atob(key+padding),c=>c.charCodeAt(0));
+  const subscription=await registration.pushManager.subscribe({
+   userVisibleOnly:true,applicationServerKey:applicationKey
   });
-
   await api("/api/push/subscribe",{
    method:"POST",
    headers:{"Content-Type":"application/json"},
-   body:JSON.stringify(sub)
+   body:JSON.stringify(subscription)
   });
-
-  alert("اعلان FAR Trader فعال شد.");
-
- }catch(e){
-
-  alert("خطا در فعال‌سازی اعلان: "+e.message);
-
+  alert("درخواست فعال‌سازی اعلان ارسال شد.");
+ }catch(error){
+  alert("خطا در فعال‌سازی اعلان: "+error.message);
  }
 }
 
 $("refresh").onclick=refresh;
 $("notify").onclick=enablePush;
-
 $("test").onclick=async()=>{
-
  try{
-
   await api("/api/push/test",{method:"POST"});
-
   alert("درخواست آزمایش اعلان ارسال شد.");
-
- }catch(e){
-
-  alert(e.message);
-
- }
-
+ }catch(error){alert("خطا: "+error.message)}
 };
+$("limit").onchange=refresh;
 
 if("serviceWorker"in navigator){
  navigator.serviceWorker.register("./sw.js").catch(()=>{});
 }
-
 refresh();
-
 setInterval(refresh,60000);
-</script>
-</body>
+</script></body>
 </html>
