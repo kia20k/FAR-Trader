@@ -1,8 +1,9 @@
 // ======================================================
-// FAR TRADER V8.2 PROFESSIONAL
+// FAR TRADER V8.3 PROFESSIONAL
 // BYBIT USDT PERPETUAL FUTURES
-// 100 SYMBOL AUTO SCANNER
+// TOP 100 VOLUME SCANNER
 // TREND 1H | STRUCTURE 15M | ENTRY 5M
+// SIGNAL ONLY - NO AUTO TRADING
 // ======================================================
 
 const express = require("express");
@@ -18,7 +19,7 @@ app.use(express.json({ limit: "1mb" }));
 const PORT = process.env.PORT || 3000;
 const BYBIT = "https://api.bybit.com";
 
-const VERSION = "8.2";
+const VERSION = "8.3";
 
 const SCAN_INTERVAL = 60000;
 
@@ -28,9 +29,11 @@ const MIN_TURNOVER = 5000000;
 const MIN_SCORE = 80;
 const SPECIAL_SCORE = 92;
 
-const CONCURRENCY = 8;
+const CONCURRENCY = 6;
 
 const SIGNAL_COOLDOWN = 30 * 60 * 1000;
+
+const REQUEST_TIMEOUT = 12000;
 
 let signals = [];
 let history = [];
@@ -48,19 +51,31 @@ let instrumentCacheTime = 0;
 const subscriptions = new Map();
 const notificationHistory = new Map();
 
+let lastScanDuration = 0;
+
 // ======================================================
 // PUSH CONFIGURATION
 // ======================================================
 
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
+const VAPID_PUBLIC_KEY =
+    process.env.VAPID_PUBLIC_KEY || "";
+
+const VAPID_PRIVATE_KEY =
+    process.env.VAPID_PRIVATE_KEY || "";
+
+const VAPID_EMAIL =
+    process.env.VAPID_EMAIL || "mailto:admin@example.com";
 
 if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
-    webpush.setVapidDetails(
-        "mailto:admin@example.com",
-        VAPID_PUBLIC_KEY,
-        VAPID_PRIVATE_KEY
-    );
+    try {
+        webpush.setVapidDetails(
+            VAPID_EMAIL,
+            VAPID_PUBLIC_KEY,
+            VAPID_PRIVATE_KEY
+        );
+    } catch (error) {
+        console.error("VAPID configuration error:", error.message);
+    }
 }
 
 // ======================================================
@@ -76,7 +91,7 @@ function round(value, digits = 8) {
 }
 
 function average(values) {
-    if (!values.length) return 0;
+    if (!values || !values.length) return 0;
 
     return values.reduce((a, b) => a + b, 0)
         / values.length;
@@ -91,27 +106,48 @@ function safeNumber(value) {
     return Number.isFinite(n) ? n : 0;
 }
 
+function isValidPrice(value) {
+    return Number.isFinite(value) && value > 0;
+}
+
+function tradable(signal) {
+    return Boolean(
+        signal &&
+        (signal.side === "BUY" || signal.side === "SELL") &&
+        signal.entry > 0 &&
+        signal.stopLoss > 0 &&
+        signal.takeProfit1 > 0 &&
+        signal.takeProfit2 > 0 &&
+        signal.takeProfit3 > 0 &&
+        signal.riskReward >= 3 &&
+        signal.pullbackConfirmed &&
+        signal.candleConfirmed &&
+        signal.volumeStrong &&
+        !signal.fakeBreakout
+    );
+}
+
 // ======================================================
 // BYBIT REQUEST
 // ======================================================
 
 async function apiRequest(url, retries = 3) {
 
+    let lastFailure = null;
+
     for (let attempt = 0; attempt < retries; attempt++) {
 
         try {
 
             const response = await fetch(url, {
-                signal: AbortSignal.timeout(15000),
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT),
                 headers: {
-                    "User-Agent": "FAR-Trader-V8.2"
+                    "User-Agent": "FAR-Trader-V8.3"
                 }
             });
 
             if (!response.ok) {
-                throw new Error(
-                    "Bybit HTTP " + response.status
-                );
+                throw new Error("Bybit HTTP " + response.status);
             }
 
             const data = await response.json();
@@ -126,13 +162,15 @@ async function apiRequest(url, retries = 3) {
 
         } catch (error) {
 
-            if (attempt === retries - 1) {
-                throw error;
-            }
+            lastFailure = error;
 
-            await sleep(500 * (attempt + 1));
+            if (attempt < retries - 1) {
+                await sleep(700 * (attempt + 1));
+            }
         }
     }
+
+    throw lastFailure || new Error("Bybit request failed");
 }
 
 // ======================================================
@@ -161,7 +199,7 @@ async function mapLimit(items, limit, callback) {
             } catch (error) {
 
                 console.error(
-                    "Worker:",
+                    "Worker error:",
                     error.message
                 );
 
@@ -206,8 +244,7 @@ async function getInstruments() {
             `?category=linear&limit=1000`;
 
         if (cursor) {
-            url += "&cursor=" +
-                encodeURIComponent(cursor);
+            url += "&cursor=" + encodeURIComponent(cursor);
         }
 
         const result = await apiRequest(url);
@@ -237,7 +274,7 @@ async function getInstruments() {
 }
 
 // ======================================================
-// TOP 100 VOLUME SYMBOLS
+// TOP VOLUME SYMBOLS
 // ======================================================
 
 async function getTopSymbols() {
@@ -257,11 +294,8 @@ async function getTopSymbols() {
         .filter(item =>
 
             allowed.has(item.symbol) &&
-
-            safeNumber(item.turnover24h) >=
-            MIN_TURNOVER &&
-
-            safeNumber(item.lastPrice) > 0
+            safeNumber(item.turnover24h) >= MIN_TURNOVER &&
+            isValidPrice(safeNumber(item.lastPrice))
 
         )
 
@@ -303,8 +337,7 @@ async function getCandles(symbol, interval, limit = 120) {
 
     const result = await apiRequest(url);
 
-    const intervalMs =
-        Number(interval) * 60 * 1000;
+    const intervalMs = Number(interval) * 60 * 1000;
 
     const now = Date.now();
 
@@ -313,24 +346,21 @@ async function getCandles(symbol, interval, limit = 120) {
         .map(item => ({
 
             time: Number(item[0]),
-
             open: Number(item[1]),
-
             high: Number(item[2]),
-
             low: Number(item[3]),
-
             close: Number(item[4]),
-
             volume: Number(item[5]),
-
             turnover: Number(item[6])
 
         }))
 
         .filter(candle =>
 
-            candle.time + intervalMs <= now
+            candle.time + intervalMs <= now &&
+            isValidPrice(candle.open) &&
+            isValidPrice(candle.close) &&
+            candle.high >= candle.low
 
         )
 
@@ -343,7 +373,7 @@ async function getCandles(symbol, interval, limit = 120) {
 
 function ema(values, period) {
 
-    if (values.length < period) return null;
+    if (!values || values.length < period) return null;
 
     const multiplier = 2 / (period + 1);
 
@@ -367,15 +397,14 @@ function ema(values, period) {
 
 function rsi(values, period = 14) {
 
-    if (values.length <= period) return 50;
+    if (!values || values.length <= period) return 50;
 
     let gains = 0;
     let losses = 0;
 
     for (let i = 1; i <= period; i++) {
 
-        const change =
-            values[i] - values[i - 1];
+        const change = values[i] - values[i - 1];
 
         if (change > 0) gains += change;
         else losses -= change;
@@ -384,14 +413,9 @@ function rsi(values, period = 14) {
     let avgGain = gains / period;
     let avgLoss = losses / period;
 
-    for (
-        let i = period + 1;
-        i < values.length;
-        i++
-    ) {
+    for (let i = period + 1; i < values.length; i++) {
 
-        const change =
-            values[i] - values[i - 1];
+        const change = values[i] - values[i - 1];
 
         avgGain =
             (
@@ -419,7 +443,7 @@ function rsi(values, period = 14) {
 
 function atr(candles, period = 14) {
 
-    if (candles.length < period + 1) return 0;
+    if (!candles || candles.length < period + 1) return 0;
 
     const ranges = [];
 
@@ -429,22 +453,15 @@ function atr(candles, period = 14) {
         const p = candles[i - 1];
 
         ranges.push(
-
             Math.max(
-
                 c.high - c.low,
-
                 Math.abs(c.high - p.close),
-
                 Math.abs(c.low - p.close)
-
             )
         );
     }
 
-    return average(
-        ranges.slice(-period)
-    );
+    return average(ranges.slice(-period));
 }
 
 // ======================================================
@@ -507,6 +524,8 @@ function getTrend(candles) {
 
 function checkVolume(candles) {
 
+    if (candles.length < 22) return false;
+
     const last = candles[candles.length - 1];
 
     const previous = candles.slice(-21, -1);
@@ -521,7 +540,7 @@ function checkVolume(candles) {
 }
 
 // ======================================================
-// FALSE BREAKOUT DETECTION
+// FALSE BREAKOUT
 // ======================================================
 
 function detectFakeBreakout(candles) {
@@ -569,9 +588,7 @@ function detectFakeBreakout(candles) {
 
 function detectPullback(candles, side, atrValue) {
 
-    if (candles.length < 60 || !atrValue) {
-        return false;
-    }
+    if (candles.length < 60 || !atrValue) return false;
 
     const closes = candles.map(c => c.close);
 
@@ -596,13 +613,9 @@ function detectPullback(candles, side, atrValue) {
         );
 
         return (
-
             touched &&
-
             last.close > last.open &&
-
             last.close > e20
-
         );
     }
 
@@ -616,13 +629,9 @@ function detectPullback(candles, side, atrValue) {
         );
 
         return (
-
             touched &&
-
             last.close < last.open &&
-
             last.close < e20
-
         );
     }
 
@@ -638,32 +647,23 @@ function candleConfirmation(candles, side) {
     if (candles.length < 3) return false;
 
     const last = candles[candles.length - 1];
-
     const previous = candles[candles.length - 2];
 
     if (side === "BUY") {
 
         return (
-
             last.close > last.open &&
-
             last.close > previous.high &&
-
             last.close > previous.close
-
         );
     }
 
     if (side === "SELL") {
 
         return (
-
             last.close < last.open &&
-
             last.close < previous.low &&
-
             last.close < previous.close
-
         );
     }
 
@@ -714,6 +714,162 @@ function validRSI(value, side) {
 }
 
 // ======================================================
+// SCORE
+// ======================================================
+
+function calculateScore(data, side) {
+
+    let score = 0;
+
+    if (
+        side === "BUY" &&
+        data.trend1H === "BULLISH"
+    ) score += 25;
+
+    if (
+        side === "SELL" &&
+        data.trend1H === "BEARISH"
+    ) score += 25;
+
+    if (
+        side === "BUY" &&
+        data.trend15M === "BULLISH"
+    ) score += 20;
+
+    if (
+        side === "SELL" &&
+        data.trend15M === "BEARISH"
+    ) score += 20;
+
+    if (
+        side === "BUY" &&
+        data.trend5M === "BULLISH"
+    ) score += 15;
+
+    if (
+        side === "SELL" &&
+        data.trend5M === "BEARISH"
+    ) score += 15;
+
+    if (validRSI(data.rsi15M, side)) score += 5;
+
+    if (validRSI(data.rsi5M, side)) score += 5;
+
+    if (data.pullbackConfirmed) score += 10;
+
+    if (data.candleConfirmed) score += 10;
+
+    if (data.volumeStrong) score += 5;
+
+    return clamp(score, 0, 100);
+}
+
+// ======================================================
+// RISK MANAGEMENT
+// ======================================================
+
+function calculateRisk(side, candles, entry, atrValue, levels) {
+
+    if (!isValidPrice(entry) || !atrValue) return null;
+
+    let stopLoss = 0;
+
+    let risk = 0;
+
+    let rewardRoom = 0;
+
+    if (side === "BUY") {
+
+        const swingLow = Math.min(
+            ...candles.slice(-11, -1).map(c => c.low)
+        );
+
+        stopLoss = Math.min(
+            swingLow - atrValue * 0.25,
+            entry - atrValue
+        );
+
+        risk = entry - stopLoss;
+
+        rewardRoom = levels.resistance - entry;
+    }
+
+    if (side === "SELL") {
+
+        const swingHigh = Math.max(
+            ...candles.slice(-11, -1).map(c => c.high)
+        );
+
+        stopLoss = Math.max(
+            swingHigh + atrValue * 0.25,
+            entry + atrValue
+        );
+
+        risk = stopLoss - entry;
+
+        rewardRoom = entry - levels.support;
+    }
+
+    if (
+        risk <= 0 ||
+        stopLoss <= 0 ||
+        rewardRoom <= 0
+    ) {
+        return null;
+    }
+
+    // Require enough room for TP3 at 3R.
+    if (rewardRoom < risk * 3) {
+        return null;
+    }
+
+    let tp1, tp2, tp3;
+
+    if (side === "BUY") {
+
+        tp1 = entry + risk;
+        tp2 = entry + risk * 2;
+        tp3 = entry + risk * 3;
+
+        if (
+            tp1 <= entry ||
+            tp2 <= tp1 ||
+            tp3 <= tp2 ||
+            tp3 > levels.resistance
+        ) {
+            return null;
+        }
+    }
+
+    if (side === "SELL") {
+
+        tp1 = entry - risk;
+        tp2 = entry - risk * 2;
+        tp3 = entry - risk * 3;
+
+        if (
+            tp1 >= entry ||
+            tp2 >= tp1 ||
+            tp3 >= tp2 ||
+            tp3 < levels.support
+        ) {
+            return null;
+        }
+    }
+
+    return {
+
+        entry: round(entry),
+        stopLoss: round(stopLoss),
+        takeProfit1: round(tp1),
+        takeProfit2: round(tp2),
+        takeProfit3: round(tp3),
+        riskReward: 3
+
+    };
+}
+
+// ======================================================
 // ANALYSIS ENGINE
 // ======================================================
 
@@ -742,27 +898,21 @@ async function analyzeSymbol(item) {
         }
 
         const trend1H = getTrend(h1);
-
         const trend15M = getTrend(m15);
-
         const trend5M = getTrend(m5);
 
         const closes15 = m15.map(c => c.close);
-
         const closes5 = m5.map(c => c.close);
 
         const e20 = ema(closes5, 20);
-
         const e50 = ema(closes5, 50);
 
         const rsi15 = rsi(closes15);
-
         const rsi5 = rsi(closes5);
 
         const levels = getLevels(m15);
 
         const atr15 = atr(m15);
-
         const atr5 = atr(m5);
 
         const last = m5[m5.length - 1];
@@ -774,7 +924,9 @@ async function analyzeSymbol(item) {
             !atr5 ||
             !e20 ||
             !e50 ||
-            !entryPrice
+            !entryPrice ||
+            !levels.support ||
+            !levels.resistance
         ) {
             return null;
         }
@@ -796,103 +948,45 @@ async function analyzeSymbol(item) {
         const sellCandle =
             candleConfirmation(m5, "SELL");
 
-        let buyScore = 0;
+        const buyData = {
 
-        let sellScore = 0;
+            trend1H,
+            trend15M,
+            trend5M,
 
-        // 1H TREND - 25
+            rsi15M: rsi15,
+            rsi5M: rsi5,
 
-        if (trend1H === "BULLISH") buyScore += 25;
+            pullbackConfirmed: buyPullback,
+            candleConfirmed: buyCandle,
 
-        if (trend1H === "BEARISH") sellScore += 25;
+            volumeStrong
 
-        // 15M TREND - 20
+        };
 
-        if (trend15M === "BULLISH") buyScore += 20;
+        const sellData = {
 
-        if (trend15M === "BEARISH") sellScore += 20;
+            trend1H,
+            trend15M,
+            trend5M,
 
-        // 5M EMA - 15
+            rsi15M: rsi15,
+            rsi5M: rsi5,
 
-        if (
-            entryPrice > e20 &&
-            e20 > e50
-        ) {
-            buyScore += 15;
-        }
+            pullbackConfirmed: sellPullback,
+            candleConfirmed: sellCandle,
 
-        if (
-            entryPrice < e20 &&
-            e20 < e50
-        ) {
-            sellScore += 15;
-        }
+            volumeStrong
 
-        // RSI - 10
+        };
 
-        if (validRSI(rsi15, "BUY")) buyScore += 5;
+        const buyScore = calculateScore(buyData, "BUY");
 
-        if (validRSI(rsi5, "BUY")) buyScore += 5;
-
-        if (validRSI(rsi15, "SELL")) sellScore += 5;
-
-        if (validRSI(rsi5, "SELL")) sellScore += 5;
-
-        // PULLBACK - 10
-
-        if (buyPullback) buyScore += 10;
-
-        if (sellPullback) sellScore += 10;
-
-        // CANDLE - 10
-
-        if (buyCandle) buyScore += 10;
-
-        if (sellCandle) sellScore += 10;
-
-        // VOLUME - 5
-
-        if (volumeStrong) {
-
-            if (last.close > last.open) {
-                buyScore += 5;
-            }
-
-            if (last.close < last.open) {
-                sellScore += 5;
-            }
-        }
-
-        // SUPPORT / RESISTANCE - 5
-
-        const supportDistance =
-            Math.abs(entryPrice - levels.support) /
-            entryPrice;
-
-        const resistanceDistance =
-            Math.abs(levels.resistance - entryPrice) /
-            entryPrice;
-
-        if (supportDistance < 0.006) {
-            buyScore += 5;
-        }
-
-        if (resistanceDistance < 0.006) {
-            sellScore += 5;
-        }
-
-        buyScore = clamp(buyScore, 0, 100);
-
-        sellScore = clamp(sellScore, 0, 100);
-
-        // SIDE SELECTION
+        const sellScore = calculateScore(sellData, "SELL");
 
         let side = "WAIT";
 
-        let score = Math.max(
-            buyScore,
-            sellScore
-        );
+        let selectedScore = Math.max(buyScore, sellScore);
 
         const buyValid =
 
@@ -910,7 +1004,11 @@ async function analyzeSymbol(item) {
 
             buyCandle &&
 
-            volumeStrong;
+            volumeStrong &&
+
+            validRSI(rsi15, "BUY") &&
+
+            validRSI(rsi5, "BUY");
 
         const sellValid =
 
@@ -928,7 +1026,11 @@ async function analyzeSymbol(item) {
 
             sellCandle &&
 
-            volumeStrong;
+            volumeStrong &&
+
+            validRSI(rsi15, "SELL") &&
+
+            validRSI(rsi5, "SELL");
 
         if (!fakeBreakout) {
 
@@ -937,143 +1039,90 @@ async function analyzeSymbol(item) {
             if (sellValid) side = "SELL";
         }
 
-        // LATE ENTRY PROTECTION
-
         if (
             side !== "WAIT" &&
-            isLateEntry(
-                m5,
-                atr5,
-                item.change24h
-            )
+            isLateEntry(m5, atr5, item.change24h)
         ) {
             side = "WAIT";
         }
 
-        // RISK MANAGEMENT
+        let riskData = null;
 
-        let entry = 0;
-        let stopLoss = 0;
+        if (side === "BUY" || side === "SELL") {
 
-        let takeProfit1 = 0;
-        let takeProfit2 = 0;
-        let takeProfit3 = 0;
-
-        let riskReward = 0;
-
-        if (side === "BUY") {
-
-            entry = entryPrice;
-
-            const swingLow = Math.min(
-                ...m5.slice(-11, -1).map(c => c.low)
+            riskData = calculateRisk(
+                side,
+                m5,
+                entryPrice,
+                atr5,
+                levels
             );
 
-            stopLoss = Math.min(
-                swingLow - atr5 * 0.25,
-                entry - atr5
-            );
-
-            const risk = entry - stopLoss;
-
-            const rewardRoom =
-                levels.resistance - entry;
-
-            if (
-                risk <= 0 ||
-                stopLoss <= 0 ||
-                rewardRoom < risk * 1.2
-            ) {
+            if (!riskData) {
                 side = "WAIT";
-            } else {
-
-                takeProfit1 = entry + risk;
-                takeProfit2 = entry + risk * 2;
-                takeProfit3 = entry + risk * 3;
-
-                riskReward = 3;
-            }
-        }
-
-        if (side === "SELL") {
-
-            entry = entryPrice;
-
-            const swingHigh = Math.max(
-                ...m5.slice(-11, -1).map(c => c.high)
-            );
-
-            stopLoss = Math.max(
-                swingHigh + atr5 * 0.25,
-                entry + atr5
-            );
-
-            const risk = stopLoss - entry;
-
-            const rewardRoom =
-                entry - levels.support;
-
-            if (
-                risk <= 0 ||
-                rewardRoom < risk * 1.2
-            ) {
-                side = "WAIT";
-            } else {
-
-                takeProfit1 = entry - risk;
-                takeProfit2 = entry - risk * 2;
-                takeProfit3 = entry - risk * 3;
-
-                riskReward = 3;
             }
         }
 
         if (side === "WAIT") {
-
-            entry = 0;
-            stopLoss = 0;
-
-            takeProfit1 = 0;
-            takeProfit2 = 0;
-            takeProfit3 = 0;
-
-            riskReward = 0;
+            riskData = null;
         }
 
-        return {
+        const selectedData =
+            side === "BUY" ? buyData :
+            side === "SELL" ? sellData :
+            null;
+
+        const readinessScore = selectedData
+            ? calculateScore(selectedData, side)
+            : 0;
+
+        const entry = riskData ? riskData.entry : 0;
+
+        const stopLoss = riskData ? riskData.stopLoss : 0;
+
+        const takeProfit1 = riskData ? riskData.takeProfit1 : 0;
+
+        const takeProfit2 = riskData ? riskData.takeProfit2 : 0;
+
+        const takeProfit3 = riskData ? riskData.takeProfit3 : 0;
+
+        const signal = {
 
             symbol,
 
             side,
 
-            score: round(score, 0),
+            // Directional score is not a win probability.
+            score: round(selectedScore, 0),
 
-            buyScore,
+            directionScore: round(selectedScore, 0),
 
-            sellScore,
+            readinessScore: round(readinessScore, 0),
+
+            buyScore: round(buyScore, 0),
+
+            sellScore: round(sellScore, 0),
 
             price: round(item.price),
 
-            entry: round(entry),
+            entry,
 
-            stopLoss: round(stopLoss),
+            stopLoss,
 
-            takeProfit1: round(takeProfit1),
+            takeProfit1,
 
-            takeProfit2: round(takeProfit2),
+            takeProfit2,
 
-            takeProfit3: round(takeProfit3),
+            takeProfit3,
 
-            riskReward,
+            riskReward: riskData ? riskData.riskReward : 0,
 
             support: round(levels.support),
 
             resistance: round(levels.resistance),
 
             trend1H,
-
             trend15M,
-
             trend5M,
 
             rsi15M: round(rsi15, 2),
@@ -1085,18 +1134,14 @@ async function analyzeSymbol(item) {
             fakeBreakout,
 
             pullbackConfirmed:
-                side === "BUY"
-                    ? buyPullback
-                    : side === "SELL"
-                        ? sellPullback
-                        : false,
+                selectedData
+                    ? selectedData.pullbackConfirmed
+                    : false,
 
             candleConfirmed:
-                side === "BUY"
-                    ? buyCandle
-                    : side === "SELL"
-                        ? sellCandle
-                        : false,
+                selectedData
+                    ? selectedData.candleConfirmed
+                    : false,
 
             turnover24h: round(item.turnover, 0),
 
@@ -1107,6 +1152,17 @@ async function analyzeSymbol(item) {
             updatedAt: new Date().toISOString()
 
         };
+
+        signal.isTradable = tradable(signal);
+
+        signal.signalType =
+            signal.isTradable && signal.score >= SPECIAL_SCORE
+                ? "SPECIAL"
+                : signal.isTradable && signal.score >= MIN_SCORE
+                    ? "STRONG"
+                    : "WAIT";
+
+        return signal;
 
     } catch (error) {
 
@@ -1126,11 +1182,18 @@ async function analyzeSymbol(item) {
 
 async function sendPush(title, message) {
 
-    if (
-        !VAPID_PUBLIC_KEY ||
-        !VAPID_PRIVATE_KEY
-    ) {
-        return;
+    if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+        return {
+            success: false,
+            reason: "VAPID keys not configured"
+        };
+    }
+
+    if (subscriptions.size === 0) {
+        return {
+            success: false,
+            reason: "No active subscriptions"
+        };
     }
 
     const payload = JSON.stringify({
@@ -1141,9 +1204,16 @@ async function sendPush(title, message) {
 
         icon: "./icon-192.png",
 
-        badge: "./icon-192.png"
+        badge: "./icon-192.png",
+
+        data: {
+            url: "/"
+        }
 
     });
+
+    let sent = 0;
+    let failed = 0;
 
     for (const [id, subscription] of subscriptions) {
 
@@ -1154,7 +1224,11 @@ async function sendPush(title, message) {
                 payload
             );
 
+            sent++;
+
         } catch (error) {
+
+            failed++;
 
             if (
                 error.statusCode === 404 ||
@@ -1169,6 +1243,12 @@ async function sendPush(title, message) {
             );
         }
     }
+
+    return {
+        success: sent > 0,
+        sent,
+        failed
+    };
 }
 
 // ======================================================
@@ -1179,7 +1259,7 @@ async function notifyNewSignals(newSignals) {
 
     for (const signal of newSignals) {
 
-        if (signal.side === "WAIT") continue;
+        if (!tradable(signal)) continue;
 
         const key =
             signal.symbol + "_" + signal.side;
@@ -1194,19 +1274,14 @@ async function notifyNewSignals(newSignals) {
             continue;
         }
 
-        notificationHistory.set(
-            key,
-            Date.now()
-        );
-
         const special =
             signal.score >= SPECIAL_SCORE;
 
         const title = special
 
-            ? `⭐ FAR Trader V8.2 | ${signal.side} ویژه`
+            ? `⭐ FAR Trader V8.3 | ${signal.side} ویژه`
 
-            : `FAR Trader V8.2 | ${signal.side}`;
+            : `FAR Trader V8.3 | ${signal.side} قوی`;
 
         const message =
 
@@ -1218,7 +1293,11 @@ async function notifyNewSignals(newSignals) {
             ` | TP2: ${signal.takeProfit2}` +
             ` | TP3: ${signal.takeProfit3}`;
 
-        await sendPush(title, message);
+        const result = await sendPush(title, message);
+
+        if (result.success) {
+            notificationHistory.set(key, Date.now());
+        }
     }
 }
 
@@ -1234,7 +1313,9 @@ async function scanMarket() {
 
     lastError = null;
 
-    console.log("FAR Trader V8.2 scanning...");
+    const started = Date.now();
+
+    console.log("FAR Trader V8.3 scanning...");
 
     try {
 
@@ -1254,23 +1335,31 @@ async function scanMarket() {
 
             .filter(Boolean)
 
-            .sort((a, b) => b.score - a.score);
+            .sort((a, b) => {
+
+                if (a.isTradable !== b.isTradable) {
+                    return a.isTradable ? -1 : 1;
+                }
+
+                return b.score - a.score;
+            });
 
         const previousMap = new Map(
 
-            signals.map(s => [
-                s.symbol,
-                s.side
-            ])
+            signals
+                .filter(s => tradable(s))
+                .map(s => [
+                    s.symbol,
+                    s.side
+                ])
 
         );
 
         const newSignals = valid.filter(signal =>
 
-            signal.side !== "WAIT" &&
+            tradable(signal) &&
 
-            previousMap.get(signal.symbol) !==
-            signal.side
+            previousMap.get(signal.symbol) !== signal.side
 
         );
 
@@ -1284,16 +1373,22 @@ async function scanMarket() {
 
             count: valid.length,
 
+            tradableSignals: valid.filter(
+                s => tradable(s)
+            ).length,
+
             strongSignals: valid.filter(
 
-                s => s.side !== "WAIT"
+                s =>
+                    tradable(s) &&
+                    s.score >= MIN_SCORE
 
             ).length,
 
             specialSignals: valid.filter(
 
                 s =>
-                    s.side !== "WAIT" &&
+                    tradable(s) &&
                     s.score >= SPECIAL_SCORE
 
             ).length
@@ -1306,21 +1401,33 @@ async function scanMarket() {
 
         scanCount++;
 
+        lastScanDuration = Date.now() - started;
+
         await notifyNewSignals(newSignals);
 
         console.log(
 
-            "V8.2 completed:",
+            "V8.3 completed:",
 
             valid.length,
 
-            "symbols",
+            "analyses",
 
-            "| Active:",
+            "| Tradable:",
+
+            valid.filter(s => tradable(s)).length,
+
+            "| Special:",
 
             valid.filter(
-                s => s.side !== "WAIT"
-            ).length
+                s => tradable(s) && s.score >= SPECIAL_SCORE
+            ).length,
+
+            "| Duration:",
+
+            lastScanDuration,
+
+            "ms"
 
         );
 
@@ -1347,83 +1454,87 @@ app.get("/", (req, res) => {
 
     res.send(`
 
-    <!DOCTYPE html>
-    <html lang="fa" dir="rtl">
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
 
-    <head>
+<head>
 
-        <meta charset="UTF-8">
+<meta charset="UTF-8">
 
-        <meta name="viewport"
-              content="width=device-width, initial-scale=1">
+<meta name="viewport"
+content="width=device-width, initial-scale=1">
 
-        <title>FAR Trader V8.2</title>
+<meta name="theme-color" content="#08111f">
 
-        <style>
+<title>FAR Trader V8.3</title>
 
-            body {
-                background: #08111f;
-                color: white;
-                font-family: Arial;
-                text-align: center;
-                padding: 30px 15px;
-            }
+<style>
 
-            .box {
-                background: #142238;
-                padding: 25px;
-                border-radius: 15px;
-                max-width: 500px;
-                margin: auto;
-            }
+body {
+    background:#08111f;
+    color:white;
+    font-family:Arial,sans-serif;
+    text-align:center;
+    padding:25px 12px;
+}
 
-            .green {
-                color: #22d3a6;
-            }
+.box {
+    background:#142238;
+    padding:25px;
+    border-radius:16px;
+    max-width:520px;
+    margin:auto;
+}
 
-            a {
-                color: #22d3a6;
-                display: block;
-                margin: 15px;
-            }
+.green {
+    color:#22d3a6;
+}
 
-        </style>
+a {
+    color:#22d3a6;
+    display:block;
+    margin:17px;
+    text-decoration:none;
+}
 
-    </head>
+</style>
 
-    <body>
+</head>
 
-        <div class="box">
+<body>
 
-            <h1>FAR Trader V8.2 🚀</h1>
+<div class="box">
 
-            <h2 class="green">
-                Backend Online
-            </h2>
+<h1>FAR Trader V8.3 🚀</h1>
 
-            <p>Professional Futures Scanner</p>
+<h2 class="green">Backend Online</h2>
 
-            <p>Bybit USDT Perpetual</p>
+<p>Professional Futures Scanner</p>
 
-            <p>Top 100 Volume Symbols</p>
+<p>Bybit USDT Perpetual</p>
 
-            <p>Trend 1H | Structure 15M | Entry 5M</p>
+<p>Top 100 Volume Symbols</p>
 
-            <p>Auto Scan: 60 Seconds</p>
+<p>Trend 1H | Structure 15M | Entry 5M</p>
 
-            <a href="/api/status">API Status</a>
+<p>Auto Scan: 60 Seconds</p>
 
-            <a href="/api/signals">API Signals</a>
+<a href="/api/status">وضعیت سرور</a>
 
-            <a href="/api/strong-signals">Strong Signals</a>
+<a href="/api/signals">تمام تحلیل‌ها</a>
 
-            <a href="/api/special-signals">Special Signals</a>
+<a href="/api/tradable-signals">فرصت‌های ورود</a>
 
-        </div>
+<a href="/api/strong-signals">سیگنال‌های قوی</a>
 
-    </body>
+<a href="/api/special-signals">سیگنال‌های ویژه</a>
 
-    </html>
+<a href="/api/history">تاریخچه اسکن</a>
+
+</div>
+
+</body>
+</html>
 
     `);
 
@@ -1434,6 +1545,9 @@ app.get("/", (req, res) => {
 // ======================================================
 
 app.get("/api/status", (req, res) => {
+
+    const tradableCount =
+        signals.filter(s => tradable(s)).length;
 
     res.json({
 
@@ -1449,24 +1563,24 @@ app.get("/api/status", (req, res) => {
 
         signalCount: signals.length,
 
+        tradableSignals: tradableCount,
+
         strongSignals: signals.filter(
-            s => s.side !== "WAIT" &&
-            s.score >= MIN_SCORE
+            s => tradable(s) && s.score >= MIN_SCORE
         ).length,
 
         specialSignals: signals.filter(
-            s =>
-                s.side !== "WAIT" &&
-                s.score >= SPECIAL_SCORE
+            s => tradable(s) && s.score >= SPECIAL_SCORE
         ).length,
 
         symbols: scannedSymbols,
 
         scanCount,
 
+        scanDurationMs: lastScanDuration,
+
         pushConfigured: Boolean(
-            VAPID_PUBLIC_KEY &&
-            VAPID_PRIVATE_KEY
+            VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY
         ),
 
         subscriptions: subscriptions.size,
@@ -1475,16 +1589,20 @@ app.get("/api/status", (req, res) => {
 
         maxSymbols: MAX_SYMBOLS,
 
+        minTurnover: MIN_TURNOVER,
+
         minScore: MIN_SCORE,
 
-        specialScore: SPECIAL_SCORE
+        specialScore: SPECIAL_SCORE,
+
+        concurrency: CONCURRENCY
 
     });
 
 });
 
 // ======================================================
-// SIGNALS
+// ALL ANALYSES
 // ======================================================
 
 app.get("/api/signals", (req, res) => {
@@ -1508,6 +1626,28 @@ app.get("/api/signals", (req, res) => {
 });
 
 // ======================================================
+// TRADABLE SIGNALS
+// ======================================================
+
+app.get("/api/tradable-signals", (req, res) => {
+
+    const result = signals.filter(s => tradable(s));
+
+    res.json({
+
+        success: true,
+
+        version: VERSION,
+
+        count: result.length,
+
+        signals: result
+
+    });
+
+});
+
+// ======================================================
 // STRONG SIGNALS
 // ======================================================
 
@@ -1516,7 +1656,7 @@ app.get("/api/strong-signals", (req, res) => {
     const strong = signals.filter(
 
         s =>
-            s.side !== "WAIT" &&
+            tradable(s) &&
             s.score >= MIN_SCORE
 
     );
@@ -1542,7 +1682,7 @@ app.get("/api/special-signals", (req, res) => {
     const special = signals.filter(
 
         s =>
-            s.side !== "WAIT" &&
+            tradable(s) &&
             s.score >= SPECIAL_SCORE
 
     );
@@ -1599,21 +1739,25 @@ app.post("/api/scan", (req, res) => {
 
         success: true,
 
-        message: "V8.2 scan started"
+        message: "V8.3 scan started"
 
     });
 
 });
 
 // ======================================================
-// PUSH KEY
+// PUSH PUBLIC KEY
 // ======================================================
 
 app.get("/api/push/public-key", (req, res) => {
 
     res.json({
 
-        publicKey: VAPID_PUBLIC_KEY || null
+        publicKey: VAPID_PUBLIC_KEY || null,
+
+        configured: Boolean(
+            VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY
+        )
 
     });
 
@@ -1625,10 +1769,14 @@ app.get("/api/push/public-key", (req, res) => {
 
 app.post("/api/push/subscribe", (req, res) => {
 
+    const subscription = req.body;
+
     if (
-        !req.body ||
-        !req.body.endpoint ||
-        !req.body.keys
+        !subscription ||
+        typeof subscription.endpoint !== "string" ||
+        !subscription.keys ||
+        !subscription.keys.p256dh ||
+        !subscription.keys.auth
     ) {
 
         return res.status(400).json({
@@ -1642,15 +1790,17 @@ app.post("/api/push/subscribe", (req, res) => {
     }
 
     subscriptions.set(
-        req.body.endpoint,
-        req.body
+        subscription.endpoint,
+        subscription
     );
 
     res.json({
 
         success: true,
 
-        message: "Push subscription saved"
+        message: "Push subscription saved",
+
+        subscriptions: subscriptions.size
 
     });
 
@@ -1669,8 +1819,38 @@ app.post("/api/push/unsubscribe", (req, res) => {
     }
 
     res.json({
-        success: true
+        success: true,
+        subscriptions: subscriptions.size
     });
+
+});
+
+// ======================================================
+// PUSH TEST
+// ======================================================
+
+app.post("/api/push/test", async (req, res) => {
+
+    try {
+
+        const result = await sendPush(
+            "FAR Trader V8.3",
+            "آزمایش اعلان با موفقیت ارسال شد."
+        );
+
+        res.json(result);
+
+    } catch (error) {
+
+        res.status(500).json({
+
+            success: false,
+
+            error: error.message
+
+        });
+
+    }
 
 });
 
