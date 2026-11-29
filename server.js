@@ -135,9 +135,37 @@ const round = (v, d = 2) => Number(num(v).toFixed(d));
 
 const intervalMs = interval => Number(interval) * 60_000;
 
+
 // ======================================================
-// BYBIT REQUEST
+// BYBIT REQUEST WITH GLOBAL THROTTLE
 // ======================================================
+
+let bybitRequestQueue = Promise.resolve();
+let lastBybitRequestAt = 0;
+
+async function waitForBybitSlot() {
+  let release;
+
+  const previous = bybitRequestQueue;
+
+  bybitRequestQueue = new Promise(resolve => {
+    release = resolve;
+  });
+
+  await previous;
+
+  const delay = Math.max(
+    0,
+    120 - (Date.now() - lastBybitRequestAt)
+  );
+
+  if (delay > 0) {
+    await sleep(delay);
+  }
+
+  lastBybitRequestAt = Date.now();
+  release();
+}
 
 async function requestJson(endpoint, params = {}) {
   const query = new URLSearchParams(params).toString();
@@ -154,6 +182,8 @@ async function requestJson(endpoint, params = {}) {
     );
 
     try {
+      await waitForBybitSlot();
+
       const response = await fetch(url, {
         method: "GET",
         signal: controller.signal,
@@ -163,13 +193,25 @@ async function requestJson(endpoint, params = {}) {
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        const error = new Error(`HTTP ${response.status}`);
+        error.rateLimit = response.status === 429;
+        error.retryable =
+          response.status === 429 || response.status >= 500;
+
+        throw error;
       }
 
       const data = await response.json();
 
       if (data.retCode !== 0) {
-        throw new Error(`BYBIT ${data.retCode}: ${data.retMsg}`);
+        const error = new Error(
+          `BYBIT ${data.retCode}: ${data.retMsg}`
+        );
+
+        error.rateLimit = Number(data.retCode) === 10006;
+        error.retryable = error.rateLimit;
+
+        throw error;
       }
 
       return data.result;
@@ -179,9 +221,21 @@ async function requestJson(endpoint, params = {}) {
         ? new Error("BYBIT REQUEST TIMEOUT")
         : e;
 
-      if (attempt < CONFIG.RETRIES) {
-        await sleep(500 * (attempt + 1));
+      const retryable =
+        lastError.rateLimit ||
+        lastError.retryable ||
+        lastError.message === "BYBIT REQUEST TIMEOUT" ||
+        lastError.name === "TypeError";
+
+      if (!retryable || attempt >= CONFIG.RETRIES) {
+        break;
       }
+
+      const delay = lastError.rateLimit
+        ? Math.min(2000 * (2 ** attempt), 8000)
+        : 1000 * (attempt + 1);
+
+      await sleep(delay);
 
     } finally {
       clearTimeout(timeout);
@@ -190,7 +244,6 @@ async function requestJson(endpoint, params = {}) {
 
   throw lastError || new Error("REQUEST FAILED");
 }
-
 // ======================================================
 // VALID LINEAR PERPETUAL SYMBOLS
 // ======================================================
