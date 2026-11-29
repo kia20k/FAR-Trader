@@ -527,7 +527,7 @@ async function enableNotifications(){
 
     await api("/api/push/subscribe",{
       method:"POST",
-      body:JSON.stringify({subscription})
+      body:JSON.stringify(subscription)
     });
 
     showMessage("اعلان‌ها با موفقیت فعال شدند.","success");
