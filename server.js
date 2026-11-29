@@ -1,11 +1,12 @@
 // ======================================================
-// FAROGH TRADER PRO V8.7
-// BYBIT USDT CRYPTO PERPETUAL FUTURES
+// FAROGH TRADER PRO V8.8
+// BYBIT USDT PERPETUAL FUTURES
 // TOP 50 BY 24H TURNOVER
 //
 // 1H TREND | 15M STRUCTURE | 5M ENTRY
-// CLOSED CANDLE CONFIRMATION
-// STRICT READY SIGNALS
+// CLOSED CANDLE ANALYSIS
+// EMA + RSI + ATR + VOLUME
+// BREAKOUT QUALITY FILTER
 // ATR STOP LOSS + 3 TAKE PROFITS
 // PUSH NOTIFICATIONS
 // SIGNAL ONLY - NO AUTO TRADING
@@ -20,13 +21,9 @@ require("dotenv").config();
 
 const app = express();
 
-app.use(cors());
-app.use(express.json({ limit: "1mb" }));
-
+const VERSION = "8.8";
 const PORT = process.env.PORT || 3000;
-
-const VERSION = "8.7";
-const APP_NAME = "FAROGH Trader PRO";
+const BYBIT = "https://api.bybit.com";
 
 const CONFIG = {
   MAX_SYMBOLS: 50,
@@ -35,8 +32,7 @@ const CONFIG = {
   MIN_READY_SCORE: 85,
   SPECIAL_SCORE: 92,
 
-  KLINE_LIMIT: 100,
-
+  KLINE_LIMIT: 120,
   MIN_VOLUME_RATIO: 1.20,
 
   ATR_STOP_MULTIPLIER: 1.5,
@@ -46,99 +42,29 @@ const CONFIG = {
   TP3_R: 3,
 
   REQUEST_TIMEOUT: 12000,
+  CONCURRENCY: 8,
 
-  CONCURRENCY: 8
+  INSTRUMENT_CACHE_MS: 30 * 60 * 1000,
+  ALERT_CACHE_LIMIT: 3000
 };
 
-const BASE_URL = "https://api.bybit.com";
-
-const DATA_DIR = __dirname;
-
-const SUBS_FILE = path.join(DATA_DIR, "subscriptions.json");
-const SENT_FILE = path.join(DATA_DIR, "sent-alerts.json");
-
-let subscriptions = [];
-let sentAlerts = [];
-
-let signals = [];
-
-let scanning = false;
-let lastScan = null;
-let lastError = null;
-
-let scanCount = 0;
-let lastSymbolCount = 0;
-let lastScanDurationMs = 0;
-
-let validInstruments = new Map();
-
-let pushConfigured = false;
-
-
-// ======================================================
-// EXCLUDED STOCK / ETF TOKENS
-// ======================================================
-
-const EXCLUDED_BASE_COINS = new Set([
-  "NVDA",
-  "TSLA",
-  "AAPL",
-  "MSFT",
-  "AMZN",
-  "GOOGL",
-  "META",
-  "COIN",
-  "MSTR",
-  "AMD",
-  "INTC",
-  "NFLX",
-  "PLTR",
-  "AVGO",
-  "SMCI",
-  "ORCL",
-  "BABA",
-  "PDD",
-  "NIO",
-  "COST",
-  "WMT",
-  "JPM",
-  "BAC",
-  "GS",
-  "DIS",
-  "PYPL",
-  "UBER",
-  "SHOP",
-  "CRM",
-  "QCOM",
-  "MU",
-  "ARM",
-  "SOXL",
-  "SOXS",
-  "TQQQ",
-  "SQQQ",
-  "SPY",
-  "QQQ",
-  "IWM",
-  "DIA",
-  "GLD",
-  "SLV",
-  "USO",
-  "UNG"
-]);
-
+app.use(cors());
+app.use(express.json({ limit: "1mb" }));
 
 // ======================================================
 // FILE STORAGE
 // ======================================================
 
+const SUB_FILE = path.join(__dirname, "subscriptions.json");
+const ALERT_FILE = path.join(__dirname, "sent-alerts.json");
+
 function loadJson(file, fallback) {
   try {
     if (!fs.existsSync(file)) return fallback;
 
-    const data = fs.readFileSync(file, "utf8");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
 
-    return JSON.parse(data);
-
+    return data ?? fallback;
   } catch (e) {
     console.error("JSON LOAD ERROR:", file, e.message);
     return fallback;
@@ -147,22 +73,17 @@ function loadJson(file, fallback) {
 
 function saveJson(file, data) {
   try {
-    fs.writeFileSync(
-      file,
-      JSON.stringify(data, null, 2)
-    );
-
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
   } catch (e) {
-    console.error("JSON SAVE ERROR:", e.message);
+    console.error("JSON SAVE ERROR:", file, e.message);
   }
 }
 
-subscriptions = loadJson(SUBS_FILE, []);
-sentAlerts = loadJson(SENT_FILE, []);
+let subscriptions = loadJson(SUB_FILE, []);
+let sentAlerts = loadJson(ALERT_FILE, []);
 
 if (!Array.isArray(subscriptions)) subscriptions = [];
 if (!Array.isArray(sentAlerts)) sentAlerts = [];
-
 
 // ======================================================
 // PUSH CONFIGURATION
@@ -170,271 +91,304 @@ if (!Array.isArray(sentAlerts)) sentAlerts = [];
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
+const VAPID_EMAIL = process.env.VAPID_EMAIL || "mailto:admin@example.com";
+
+let pushConfigured = false;
 
 if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
   try {
     webpush.setVapidDetails(
-      process.env.VAPID_EMAIL || "mailto:admin@example.com",
+      VAPID_EMAIL,
       VAPID_PUBLIC_KEY,
       VAPID_PRIVATE_KEY
     );
 
     pushConfigured = true;
-
   } catch (e) {
     console.error("VAPID ERROR:", e.message);
   }
 }
 
+// ======================================================
+// SERVER STATE
+// ======================================================
+
+let scanning = false;
+let lastScan = null;
+let lastError = null;
+let scanCount = 0;
+let scanDurationMs = 0;
+let scanErrors = 0;
+
+let signals = [];
+let instrumentCache = null;
+let instrumentCacheTime = 0;
 
 // ======================================================
-// HTTP REQUEST
+// HELPERS
 // ======================================================
 
-async function requestJson(url) {
-  const controller = new AbortController();
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
-  const timer = setTimeout(
-    () => controller.abort(),
-    CONFIG.REQUEST_TIMEOUT
-  );
-
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "Accept": "application/json",
-        "User-Agent": "FAROGH-Trader/8.7"
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error("HTTP " + response.status);
-    }
-
-    const json = await response.json();
-
-    if (json.retCode !== 0) {
-      throw new Error(
-        json.retMsg || "Bybit API error"
-      );
-    }
-
-    return json.result;
-
-  } finally {
-    clearTimeout(timer);
-  }
+function number(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
 }
 
+function average(values) {
+  if (!values.length) return 0;
+
+  return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function intervalMs(interval) {
+  return Number(interval) * 60 * 1000;
+}
 
 // ======================================================
-// BYBIT INSTRUMENTS
+// BYBIT REQUEST
+// ======================================================
+
+async function requestJson(endpoint, params = {}, retries = 2) {
+  const query = new URLSearchParams(params).toString();
+
+  const url = `${BYBIT}${endpoint}?${query}`;
+
+  let lastRequestError;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+
+    const timeout = setTimeout(
+      () => controller.abort(),
+      CONFIG.REQUEST_TIMEOUT
+    );
+
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": `FAROGH-Trader/${VERSION}`
+        }
+      });
+
+      clearTimeout(timeout);
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      if (data.retCode !== 0) {
+        throw new Error(
+          `BYBIT ${data.retCode}: ${data.retMsg}`
+        );
+      }
+
+      return data.result;
+
+    } catch (e) {
+      clearTimeout(timeout);
+
+      lastRequestError = e;
+
+      if (attempt < retries) {
+        await sleep(500 * (attempt + 1));
+      }
+    }
+  }
+
+  throw lastRequestError || new Error("REQUEST FAILED");
+}
+
+// ======================================================
+// VALID FUTURES SYMBOLS
 // ======================================================
 
 async function getValidSymbols() {
-  const result = [];
+  const now = Date.now();
+
+  if (
+    instrumentCache &&
+    now - instrumentCacheTime < CONFIG.INSTRUMENT_CACHE_MS
+  ) {
+    return instrumentCache;
+  }
+
+  const valid = new Map();
 
   let cursor = "";
 
-  for (let page = 0; page < 3; page++) {
+  for (let page = 0; page < 10; page++) {
+    const params = {
+      category: "linear",
+      limit: "1000"
+    };
 
-    let url =
-      BASE_URL +
-      "/v5/market/instruments-info?category=linear&limit=1000";
+    if (cursor) params.cursor = cursor;
 
-    if (cursor) {
-      url += "&cursor=" + encodeURIComponent(cursor);
+    const result = await requestJson(
+      "/v5/market/instruments-info",
+      params
+    );
+
+    for (const item of result.list || []) {
+      if (
+        item.status === "Trading" &&
+        item.contractType === "LinearPerpetual" &&
+        item.quoteCoin === "USDT" &&
+        item.settleCoin === "USDT" &&
+        item.symbol.endsWith("USDT") &&
+        item.priceFilter?.tickSize
+      ) {
+        valid.set(item.symbol, item);
+      }
     }
 
-    const data = await requestJson(url);
-
-    const list = data.list || [];
-
-    for (const item of list) {
-
-      if (item.status !== "Trading") continue;
-
-      if (item.contractType !== "LinearPerpetual") continue;
-
-      if (item.quoteCoin !== "USDT") continue;
-
-      if (item.settleCoin !== "USDT") continue;
-
-      if (!item.symbol.endsWith("USDT")) continue;
-
-      if (item.symbol.includes("-")) continue;
-
-      const base = item.baseCoin;
-
-      if (!base) continue;
-
-      if (EXCLUDED_BASE_COINS.has(base)) continue;
-
-      if (!/^[A-Z0-9]+$/.test(base)) continue;
-
-      result.push(item);
-    }
-
-    cursor = data.nextPageCursor;
+    cursor = result.nextPageCursor;
 
     if (!cursor) break;
   }
 
-  validInstruments = new Map();
+  instrumentCache = valid;
+  instrumentCacheTime = now;
 
-  for (const item of result) {
-    validInstruments.set(item.symbol, item);
-  }
-
-  return result;
+  return valid;
 }
 
-
 // ======================================================
-// TOP 50 BY VOLUME
+// TOP 50 BY TURNOVER
 // ======================================================
 
 async function getTopSymbols() {
+  const validSymbols = await getValidSymbols();
 
-  const instruments = await getValidSymbols();
-
-  const tickerData = await requestJson(
-    BASE_URL + "/v5/market/tickers?category=linear"
+  const result = await requestJson(
+    "/v5/market/tickers",
+    { category: "linear" }
   );
 
-  const tickerList = tickerData.list || [];
+  const ranked = (result.list || [])
+    .filter(item => {
+      return (
+        validSymbols.has(item.symbol) &&
+        number(item.turnover24h) > 0
+      );
+    })
+    .sort((a, b) => {
+      return number(b.turnover24h) -
+             number(a.turnover24h);
+    })
+    .slice(0, CONFIG.MAX_SYMBOLS);
 
-  const validSet = new Set(
-    instruments.map(x => x.symbol)
-  );
-
-  const sorted = tickerList
-    .filter(x => validSet.has(x.symbol))
-    .filter(x => Number(x.turnover24h) > 0)
-    .sort(
-      (a, b) =>
-        Number(b.turnover24h) -
-        Number(a.turnover24h)
-    );
-
-  return sorted
-    .slice(0, CONFIG.MAX_SYMBOLS)
-    .map(x => x.symbol);
+  return ranked.map(item => ({
+    ...item,
+    instrument: validSymbols.get(item.symbol)
+  }));
 }
 
-
 // ======================================================
-// KLINE DATA
+// CLOSED KLINES ONLY
 // ======================================================
 
 async function getKlines(symbol, interval) {
-
-  const url =
-    BASE_URL +
-    "/v5/market/kline" +
-    "?category=linear" +
-    "&symbol=" + encodeURIComponent(symbol) +
-    "&interval=" + interval +
-    "&limit=" + CONFIG.KLINE_LIMIT;
-
-  const data = await requestJson(url);
+  const result = await requestJson(
+    "/v5/market/kline",
+    {
+      category: "linear",
+      symbol,
+      interval: String(interval),
+      limit: String(CONFIG.KLINE_LIMIT)
+    }
+  );
 
   const now = Date.now();
+  const duration = intervalMs(interval);
 
-  const intervalMs = Number(interval) * 60 * 1000;
-
-  return (data.list || [])
+  return (result.list || [])
     .map(c => ({
-      time: Number(c[0]),
-      open: Number(c[1]),
-      high: Number(c[2]),
-      low: Number(c[3]),
-      close: Number(c[4]),
-      volume: Number(c[5]),
-      turnover: Number(c[6])
+      time: number(c[0]),
+      open: number(c[1]),
+      high: number(c[2]),
+      low: number(c[3]),
+      close: number(c[4]),
+      volume: number(c[5]),
+      turnover: number(c[6])
     }))
-    .filter(c =>
-      Number.isFinite(c.close) &&
-      Number.isFinite(c.high) &&
-      Number.isFinite(c.low) &&
-      c.time + intervalMs <= now
-    )
+    .filter(c => {
+      return (
+        c.time > 0 &&
+        c.time + duration <= now &&
+        c.open > 0 &&
+        c.close > 0 &&
+        c.high >= c.low
+      );
+    })
     .sort((a, b) => a.time - b.time);
 }
-
 
 // ======================================================
 // EMA
 // ======================================================
 
-function ema(values, period) {
-
-  if (!values || values.length < period) {
-    return [];
-  }
+function EMA(values, period) {
+  if (values.length < period) return [];
 
   const multiplier = 2 / (period + 1);
 
-  let result = [];
+  let current = average(values.slice(0, period));
 
-  let previous = values
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0) / period;
-
-  result[period - 1] = previous;
+  const output = [current];
 
   for (let i = period; i < values.length; i++) {
-
-    previous =
+    current =
       values[i] * multiplier +
-      previous * (1 - multiplier);
+      current * (1 - multiplier);
 
-    result[i] = previous;
+    output.push(current);
   }
 
-  return result;
+  return output;
 }
 
-
 // ======================================================
-// RSI - WILDER
+// RSI WILDER
 // ======================================================
 
-function calculateRSI(candles, period = 14) {
+function RSI(values, period = 14) {
+  if (values.length < period + 1) return 50;
 
-  if (candles.length < period + 2) return null;
-
-  let gain = 0;
-  let loss = 0;
+  let gains = 0;
+  let losses = 0;
 
   for (let i = 1; i <= period; i++) {
+    const diff = values[i] - values[i - 1];
 
-    const change =
-      candles[i].close - candles[i - 1].close;
-
-    if (change > 0) gain += change;
-    else loss += Math.abs(change);
+    if (diff > 0) gains += diff;
+    else losses += Math.abs(diff);
   }
 
-  let avgGain = gain / period;
-  let avgLoss = loss / period;
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
 
-  for (let i = period + 1; i < candles.length; i++) {
+  for (let i = period + 1; i < values.length; i++) {
+    const diff = values[i] - values[i - 1];
 
-    const change =
-      candles[i].close - candles[i - 1].close;
-
-    const currentGain = Math.max(change, 0);
-    const currentLoss = Math.max(-change, 0);
+    const gain = Math.max(diff, 0);
+    const loss = Math.max(-diff, 0);
 
     avgGain =
-      (avgGain * (period - 1) + currentGain) /
-      period;
+      (avgGain * (period - 1) + gain) / period;
 
     avgLoss =
-      (avgLoss * (period - 1) + currentLoss) /
-      period;
+      (avgLoss * (period - 1) + loss) / period;
   }
 
   if (avgLoss === 0) return 100;
@@ -444,19 +398,16 @@ function calculateRSI(candles, period = 14) {
   return 100 - 100 / (1 + rs);
 }
 
-
 // ======================================================
 // ATR
 // ======================================================
 
-function calculateATR(candles, period = 14) {
+function ATR(candles, period = 14) {
+  if (candles.length < period + 1) return 0;
 
-  if (candles.length < period + 1) return null;
-
-  const trs = [];
+  const ranges = [];
 
   for (let i = 1; i < candles.length; i++) {
-
     const current = candles[i];
     const previous = candles[i - 1];
 
@@ -466,194 +417,195 @@ function calculateATR(candles, period = 14) {
       Math.abs(current.low - previous.close)
     );
 
-    trs.push(tr);
+    ranges.push(tr);
   }
 
-  const selected = trs.slice(-period);
-
-  return selected.reduce(
-    (a, b) => a + b,
-    0
-  ) / selected.length;
+  return average(ranges.slice(-period));
 }
-
 
 // ======================================================
 // VOLUME RATIO
 // ======================================================
 
-function calculateVolumeRatio(candles) {
+function volumeRatio(candles) {
+  if (candles.length < 22) return 0;
 
-  if (candles.length < 22) return null;
+  const current = candles[candles.length - 1];
 
-  const current =
-    candles[candles.length - 1].volume;
+  const previous = candles
+    .slice(-21, -1)
+    .map(c => c.volume);
 
-  const previous =
-    candles
-      .slice(-21, -1)
-      .map(c => c.volume);
+  const avg = average(previous);
 
-  const average =
-    previous.reduce((a, b) => a + b, 0) /
-    previous.length;
+  if (avg <= 0) return 0;
 
-  if (average <= 0) return null;
-
-  return current / average;
+  return current.volume / avg;
 }
 
+// ======================================================
+// CANDLE QUALITY
+// ======================================================
+
+function candleQuality(candle, side) {
+  const range = candle.high - candle.low;
+
+  if (range <= 0) return false;
+
+  const body = Math.abs(candle.close - candle.open);
+  const bodyRatio = body / range;
+
+  const closePosition =
+    (candle.close - candle.low) / range;
+
+  if (side === "BUY") {
+    return (
+      candle.close > candle.open &&
+      bodyRatio >= 0.45 &&
+      closePosition >= 0.70
+    );
+  }
+
+  return (
+    candle.close < candle.open &&
+    bodyRatio >= 0.45 &&
+    closePosition <= 0.30
+  );
+}
 
 // ======================================================
-// TREND ANALYSIS - 1H
+// 1H TREND
 // ======================================================
 
 function analyzeTrend(candles) {
-
-  if (candles.length < 55) {
-    return {
-      side: "WAIT",
-      strength: 0
-    };
-  }
-
   const closes = candles.map(c => c.close);
 
-  const fast = ema(closes, 20);
-  const slow = ema(closes, 50);
+  const ema20 = EMA(closes, 20);
+  const ema50 = EMA(closes, 50);
 
-  const last = closes.length - 1;
-  const previous = last - 1;
-
-  const ema20 = fast[last];
-  const ema50 = slow[last];
-
-  const previousEma20 = fast[previous];
-
-  const price = closes[last];
-
-  if (
-    !Number.isFinite(ema20) ||
-    !Number.isFinite(ema50)
-  ) {
-    return {
-      side: "WAIT",
-      strength: 0
-    };
+  if (ema20.length < 6 || ema50.length < 6) {
+    return { side: "WAIT", score: 0 };
   }
 
-  const slope =
-    ema20 > previousEma20;
+  const e20 = ema20[ema20.length - 1];
+  const e50 = ema50[ema50.length - 1];
+
+  const oldE20 = ema20[ema20.length - 5];
+
+  const price = closes[closes.length - 1];
+
+  const slope = (e20 - oldE20) / oldE20;
 
   if (
-    price > ema20 &&
-    ema20 > ema50 &&
-    slope
+    price > e20 &&
+    e20 > e50 &&
+    slope > 0.0005
   ) {
     return {
       side: "BUY",
-      strength: 25,
-      ema20,
-      ema50
+      score: 25,
+      ema20: e20,
+      ema50: e50,
+      slope
     };
   }
 
   if (
-    price < ema20 &&
-    ema20 < ema50 &&
-    !slope
+    price < e20 &&
+    e20 < e50 &&
+    slope < -0.0005
   ) {
     return {
       side: "SELL",
-      strength: 25,
-      ema20,
-      ema50
+      score: 25,
+      ema20: e20,
+      ema50: e50,
+      slope
     };
   }
 
   return {
     side: "WAIT",
-    strength: 0,
-    ema20,
-    ema50
+    score: 0,
+    ema20: e20,
+    ema50: e50,
+    slope
   };
 }
 
-
 // ======================================================
-// STRUCTURE ANALYSIS - 15M
+// 15M STRUCTURE
 // ======================================================
 
 function analyzeStructure(candles, side) {
-
   if (candles.length < 25 || side === "WAIT") {
     return {
-      confirmed: false
+      confirmed: false,
+      score: 0
     };
   }
 
   const current = candles[candles.length - 1];
 
-  const previous =
-    candles.slice(-21, -1);
+  const previous = candles.slice(-21, -1);
 
-  const highs = previous.map(c => c.high);
-  const lows = previous.map(c => c.low);
+  const resistance = Math.max(
+    ...previous.map(c => c.high)
+  );
 
-  const resistance = Math.max(...highs);
-  const support = Math.min(...lows);
+  const support = Math.min(
+    ...previous.map(c => c.low)
+  );
 
   const closes = candles.map(c => c.close);
-
-  const ema20 = ema(closes, 20);
+  const ema20 = EMA(closes, 20);
 
   const currentEma = ema20[ema20.length - 1];
 
   let confirmed = false;
 
   if (side === "BUY") {
-
     confirmed =
       current.close > currentEma &&
-      current.close > candles[candles.length - 2].close &&
-      current.close > current.open;
-
+      current.close > current.open &&
+      current.close > average(
+        previous.slice(-5).map(c => c.close)
+      );
   }
 
   if (side === "SELL") {
-
     confirmed =
       current.close < currentEma &&
-      current.close < candles[candles.length - 2].close &&
-      current.close < current.open;
-
+      current.close < current.open &&
+      current.close < average(
+        previous.slice(-5).map(c => c.close)
+      );
   }
 
   return {
     confirmed,
+    score: confirmed ? 20 : 0,
     support,
     resistance,
-    strength: confirmed ? 20 : 0
+    ema20: currentEma
   };
 }
 
-
 // ======================================================
-// ENTRY ANALYSIS - 5M
+// 5M ENTRY
 // ======================================================
 
 function analyzeEntry(candles, side) {
-
-  if (candles.length < 25 || side === "WAIT") {
+  if (candles.length < 10 || side === "WAIT") {
     return {
-      confirmed: false
+      confirmed: false,
+      score: 0
     };
   }
 
   const current = candles[candles.length - 1];
 
-  const previous =
-    candles.slice(-4, -1);
+  const previous = candles.slice(-4, -1);
 
   const previousHigh = Math.max(
     ...previous.map(c => c.high)
@@ -663,322 +615,326 @@ function analyzeEntry(candles, side) {
     ...previous.map(c => c.low)
   );
 
-  let confirmed = false;
+  let breakout = false;
 
   if (side === "BUY") {
-
-    confirmed =
+    breakout =
       current.close > previousHigh &&
-      current.close > current.open;
+      candleQuality(current, "BUY");
   }
 
   if (side === "SELL") {
-
-    confirmed =
+    breakout =
       current.close < previousLow &&
-      current.close < current.open;
+      candleQuality(current, "SELL");
   }
 
   return {
-    confirmed,
-    strength: confirmed ? 20 : 0,
+    confirmed: breakout,
+    score: breakout ? 20 : 0,
     candleTime: current.time,
-    price: current.close
+    entry: current.close,
+    previousHigh,
+    previousLow
   };
 }
 
-
 // ======================================================
-// SCORE SYSTEM
+// RSI FILTER
 // ======================================================
 
-function calculateScore(data) {
-
-  let score = 0;
-
-  if (data.trend.side !== "WAIT") {
-    score += 25;
+function rsiScore(rsi, side) {
+  if (side === "BUY") {
+    if (rsi >= 50 && rsi <= 68) return 10;
   }
 
-  if (data.structure.confirmed) {
-    score += 20;
+  if (side === "SELL") {
+    if (rsi >= 32 && rsi <= 50) return 10;
   }
 
-  if (data.entry.confirmed) {
-    score += 20;
-  }
-
-  if (
-    data.volumeRatio !== null &&
-    data.volumeRatio >= CONFIG.MIN_VOLUME_RATIO
-  ) {
-    score += 15;
-  }
-
-  if (
-    data.rsi !== null &&
-    (
-      data.side === "BUY"
-        ? data.rsi >= 50 && data.rsi <= 70
-        : data.rsi >= 30 && data.rsi <= 50
-    )
-  ) {
-    score += 10;
-  }
-
-  if (
-    data.atr !== null &&
-    data.atr > 0
-  ) {
-    score += 10;
-  }
-
-  return Math.min(score, 100);
+  return 0;
 }
-
 
 // ======================================================
 // PRICE ROUNDING
 // ======================================================
 
-function roundPrice(symbol, value) {
+function priceDecimals(tick) {
+  const value = String(tick).toLowerCase();
 
-  const instrument =
-    validInstruments.get(symbol);
-
-  const tickSize = Number(
-    instrument?.priceFilter?.tickSize || 0
-  );
-
-  if (!tickSize || !Number.isFinite(value)) {
-    return Number(value.toPrecision(8));
+  if (value.includes("e-")) {
+    return Number(value.split("e-")[1]);
   }
 
-  const rounded =
-    Math.round(value / tickSize) * tickSize;
+  if (!value.includes(".")) return 0;
 
-  const decimals =
-    (tickSize.toString().split(".")[1] || "").length;
-
-  return Number(rounded.toFixed(decimals));
+  return value.split(".")[1].length;
 }
 
+function roundPrice(price, tick) {
+  const step = number(tick);
+
+  if (!step || !Number.isFinite(price)) return price;
+
+  const rounded =
+    Math.round(price / step) * step;
+
+  return Number(
+    rounded.toFixed(priceDecimals(tick))
+  );
+}
 
 // ======================================================
-// BUILD SIGNAL
+// SCORE
 // ======================================================
 
-async function analyzeSymbol(symbol) {
+function calculateScore(
+  trend,
+  structure,
+  entry,
+  volume,
+  rsi,
+  atrValue,
+  price
+) {
+  let score = 0;
+
+  score += trend.score;
+  score += structure.score;
+  score += entry.score;
+
+  if (volume >= CONFIG.MIN_VOLUME_RATIO) {
+    score += 15;
+  }
+
+  score += rsiScore(rsi, trend.side);
+
+  if (
+    atrValue > 0 &&
+    price > 0 &&
+    atrValue / price >= 0.001 &&
+    atrValue / price <= 0.08
+  ) {
+    score += 10;
+  }
+
+  return clamp(score, 0, 100);
+}
+
+// ======================================================
+// SIGNAL ANALYSIS
+// ======================================================
+
+async function analyzeSymbol(item) {
+  const symbol = item.symbol;
 
   try {
-
-    const [oneHour, fifteenMin, fiveMin] =
-      await Promise.all([
-        getKlines(symbol, "60"),
-        getKlines(symbol, "15"),
-        getKlines(symbol, "5")
-      ]);
+    const [h1, m15, m5] = await Promise.all([
+      getKlines(symbol, "60"),
+      getKlines(symbol, "15"),
+      getKlines(symbol, "5")
+    ]);
 
     if (
-      oneHour.length < 55 ||
-      fifteenMin.length < 25 ||
-      fiveMin.length < 25
+      h1.length < 60 ||
+      m15.length < 30 ||
+      m5.length < 30
     ) {
       return null;
     }
 
-    const trend = analyzeTrend(oneHour);
+    const trend = analyzeTrend(h1);
 
-    const side = trend.side;
+    const structure = analyzeStructure(
+      m15,
+      trend.side
+    );
 
-    const structure =
-      analyzeStructure(fifteenMin, side);
+    const entrySignal = analyzeEntry(
+      m5,
+      trend.side
+    );
 
-    const entry =
-      analyzeEntry(fiveMin, side);
+    const closes = m5.map(c => c.close);
 
-    const rsi =
-      calculateRSI(fiveMin);
+    const rsi = RSI(closes);
 
-    const atr =
-      calculateATR(fiveMin);
+    const atrValue = ATR(m5);
 
-    const volumeRatio =
-      calculateVolumeRatio(fiveMin);
+    const volume = volumeRatio(m5);
 
-    const price =
-      fiveMin[fiveMin.length - 1].close;
+    const currentPrice =
+      m5[m5.length - 1].close;
 
-    const score = calculateScore({
-      side,
+    const score = calculateScore(
       trend,
       structure,
-      entry,
+      entrySignal,
+      volume,
       rsi,
-      atr,
-      volumeRatio
-    });
+      atrValue,
+      currentPrice
+    );
 
-    const allConditions =
-      side !== "WAIT" &&
+    const ready =
+      trend.side !== "WAIT" &&
       structure.confirmed &&
-      entry.confirmed &&
-      volumeRatio !== null &&
-      volumeRatio >= CONFIG.MIN_VOLUME_RATIO &&
-      rsi !== null &&
-      atr !== null &&
-      atr > 0 &&
-      score >= CONFIG.MIN_READY_SCORE;
+      entrySignal.confirmed &&
+      volume >= CONFIG.MIN_VOLUME_RATIO &&
+      score >= CONFIG.MIN_READY_SCORE &&
+      atrValue > 0;
 
-    const ready = Boolean(allConditions);
+    const tick =
+      item.instrument.priceFilter.tickSize;
 
-    let reason = "";
-
-    if (side === "WAIT") {
-      reason = "روند یک ساعته تأیید نشده";
-
-    } else if (!structure.confirmed) {
-      reason = "در انتظار تأیید ساختار ۱۵ دقیقه";
-
-    } else if (!entry.confirmed) {
-      reason = "در انتظار شکست کندل ۵ دقیقه";
-
-    } else if (
-      volumeRatio === null ||
-      volumeRatio < CONFIG.MIN_VOLUME_RATIO
-    ) {
-      reason = "حجم معاملات کافی نیست";
-
-    } else if (rsi === null) {
-      reason = "اطلاعات RSI کافی نیست";
-
-    } else if (
-      side === "BUY" &&
-      (rsi < 50 || rsi > 70)
-    ) {
-      reason = "RSI برای ورود خرید مناسب نیست";
-
-    } else if (
-      side === "SELL" &&
-      (rsi < 30 || rsi > 50)
-    ) {
-      reason = "RSI برای ورود فروش مناسب نیست";
-
-    } else if (score < CONFIG.MIN_READY_SCORE) {
-      reason = "امتیاز تأیید نهایی کافی نیست";
-
-    } else {
-      reason = "شرایط ورود کامل نشده";
-    }
-
-    let stopLoss = null;
-    let takeProfit1 = null;
-    let takeProfit2 = null;
-    let takeProfit3 = null;
-
-    let entryPrice = null;
+    let entry = 0;
+    let stopLoss = 0;
+    let tp1 = 0;
+    let tp2 = 0;
+    let tp3 = 0;
 
     if (ready) {
-
-      entryPrice = price;
+      entry = roundPrice(
+        entrySignal.entry,
+        tick
+      );
 
       const risk =
-        atr * CONFIG.ATR_STOP_MULTIPLIER;
+        atrValue * CONFIG.ATR_STOP_MULTIPLIER;
 
-      if (side === "BUY") {
+      if (trend.side === "BUY") {
+        stopLoss = roundPrice(
+          entry - risk,
+          tick
+        );
 
-        stopLoss =
-          entryPrice - risk;
+        tp1 = roundPrice(
+          entry + risk * CONFIG.TP1_R,
+          tick
+        );
 
-        takeProfit1 =
-          entryPrice + risk * CONFIG.TP1_R;
+        tp2 = roundPrice(
+          entry + risk * CONFIG.TP2_R,
+          tick
+        );
 
-        takeProfit2 =
-          entryPrice + risk * CONFIG.TP2_R;
+        tp3 = roundPrice(
+          entry + risk * CONFIG.TP3_R,
+          tick
+        );
 
-        takeProfit3 =
-          entryPrice + risk * CONFIG.TP3_R;
-
-      } else {
-
-        stopLoss =
-          entryPrice + risk;
-
-        takeProfit1 =
-          entryPrice - risk * CONFIG.TP1_R;
-
-        takeProfit2 =
-          entryPrice - risk * CONFIG.TP2_R;
-
-        takeProfit3 =
-          entryPrice - risk * CONFIG.TP3_R;
+        if (
+          !(stopLoss < entry &&
+            entry < tp1 &&
+            tp1 < tp2 &&
+            tp2 < tp3)
+        ) {
+          return null;
+        }
       }
 
-      stopLoss = roundPrice(symbol, stopLoss);
-      takeProfit1 = roundPrice(symbol, takeProfit1);
-      takeProfit2 = roundPrice(symbol, takeProfit2);
-      takeProfit3 = roundPrice(symbol, takeProfit3);
-      entryPrice = roundPrice(symbol, entryPrice);
+      if (trend.side === "SELL") {
+        stopLoss = roundPrice(
+          entry + risk,
+          tick
+        );
 
-      reason = "تمام شروط ورود تأیید شده است";
+        tp1 = roundPrice(
+          entry - risk * CONFIG.TP1_R,
+          tick
+        );
+
+        tp2 = roundPrice(
+          entry - risk * CONFIG.TP2_R,
+          tick
+        );
+
+        tp3 = roundPrice(
+          entry - risk * CONFIG.TP3_R,
+          tick
+        );
+
+        if (
+          !(stopLoss > entry &&
+            entry > tp1 &&
+            tp1 > tp2 &&
+            tp2 > tp3 &&
+            tp3 > 0)
+        ) {
+          return null;
+        }
+      }
+    }
+
+    let reason = "در انتظار تأیید کامل شرایط ورود";
+
+    if (trend.side === "WAIT") {
+      reason = "روند یک‌ساعته مشخص نیست";
+    } else if (!structure.confirmed) {
+      reason = "در انتظار تأیید ساختار ۱۵ دقیقه";
+    } else if (!entrySignal.confirmed) {
+      reason = "در انتظار شکست معتبر ۵ دقیقه";
+    } else if (volume < CONFIG.MIN_VOLUME_RATIO) {
+      reason = "حجم معاملات کافی نیست";
+    } else if (score < CONFIG.MIN_READY_SCORE) {
+      reason = "امتیاز همگرایی کمتر از حد مجاز است";
+    } else if (ready) {
+      reason = "تمام فیلترهای ورود تأیید شدند";
     }
 
     return {
       symbol,
-      side,
+      side: ready ? trend.side : "WAIT",
+
+      signal: ready ? trend.side : "WAIT",
 
       score,
-
-      price: roundPrice(symbol, price),
-
-      entry: entryPrice,
-
-      stopLoss,
-
-      takeProfit1,
-      takeProfit2,
-      takeProfit3,
-
-      support: structure.support
-        ? roundPrice(symbol, structure.support)
-        : null,
-
-      resistance: structure.resistance
-        ? roundPrice(symbol, structure.resistance)
-        : null,
-
-      rsi: rsi === null
-        ? null
-        : Number(rsi.toFixed(2)),
-
-      volumeRatio: volumeRatio === null
-        ? null
-        : Number(volumeRatio.toFixed(2)),
-
-      atr: atr === null
-        ? null
-        : Number(atr.toFixed(8)),
-
-      status: ready ? "READY" : "WAIT",
 
       ready,
 
       special:
-        ready &&
-        score >= CONFIG.SPECIAL_SCORE,
+        ready && score >= CONFIG.SPECIAL_SCORE,
+
+      price: currentPrice,
+
+      entry,
+      stopLoss,
+      sl: stopLoss,
+
+      tp1,
+      tp2,
+      tp3,
+
+      rsi: Number(rsi.toFixed(2)),
+
+      atr: Number(atrValue.toPrecision(6)),
+
+      volumeRatio: Number(volume.toFixed(2)),
+
+      trend: trend.side,
+
+      structureConfirmed: structure.confirmed,
+
+      entryConfirmed: entrySignal.confirmed,
+
+      support: structure.support || 0,
+
+      resistance: structure.resistance || 0,
 
       reason,
 
-      triggerCandleTime: entry.candleTime || null,
+      candleTime: entrySignal.candleTime || 0,
+
+      turnover24h: number(item.turnover24h),
 
       updatedAt: new Date().toISOString()
     };
 
   } catch (e) {
+    scanErrors++;
 
     console.error(
-      "SYMBOL ERROR:",
-      symbol,
+      `ANALYSIS ERROR ${symbol}:`,
       e.message
     );
 
@@ -986,161 +942,140 @@ async function analyzeSymbol(symbol) {
   }
 }
 
-
 // ======================================================
-// CONCURRENT PROCESSING
+// CONCURRENCY CONTROL
 // ======================================================
 
-async function mapLimit(items, limit, callback) {
-
+async function mapLimit(items, limit, worker) {
   const results = new Array(items.length);
 
   let index = 0;
 
-  async function worker() {
-
+  async function runner() {
     while (true) {
-
       const current = index++;
 
       if (current >= items.length) return;
 
-      results[current] =
-        await callback(items[current]);
+      results[current] = await worker(items[current]);
     }
   }
 
-  const workers = [];
-
-  for (
-    let i = 0;
-    i < Math.min(limit, items.length);
-    i++
-  ) {
-    workers.push(worker());
-  }
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    () => runner()
+  );
 
   await Promise.all(workers);
 
   return results;
 }
 
-
 // ======================================================
-// PUSH NOTIFICATIONS
+// PUSH ALERT DEDUPLICATION
 // ======================================================
 
 function alertKey(signal) {
-
   return [
     signal.symbol,
     signal.side,
-    signal.triggerCandleTime
+    signal.candleTime
   ].join("_");
 }
 
-
 async function sendPush(signal) {
-
-  if (!pushConfigured) return;
-
-  if (!signal.ready) return;
+  if (!pushConfigured || !subscriptions.length) {
+    return;
+  }
 
   const key = alertKey(signal);
 
-  if (sentAlerts.includes(key)) return;
+  if (sentAlerts.includes(key)) {
+    return;
+  }
 
   const payload = JSON.stringify({
-
-    title:
-      signal.special
-        ? "🔥 FAROGH Trader SPECIAL"
-        : "🚀 FAROGH Trader PRO",
-
+    title: `FAROGH Trader | ${signal.side}`,
     body:
-      signal.symbol +
-      " | " +
-      signal.side +
-      " | Score: " +
-      signal.score +
-      "\nEntry: " +
-      signal.entry +
-      "\nSL: " +
-      signal.stopLoss +
-      "\nTP1: " +
-      signal.takeProfit1,
-
-    data: {
-      url: "https://kia20k.github.io/FAR-Trader/"
-    }
-
+      `${signal.symbol}\n` +
+      `Entry: ${signal.entry}\n` +
+      `SL: ${signal.stopLoss}\n` +
+      `TP1: ${signal.tp1}\n` +
+      `Score: ${signal.score}/100`,
+    tag: key,
+    url: "https://kia20k.github.io/FAR-Trader/"
   });
 
-  const active = [];
+  let successCount = 0;
+
+  const remaining = [];
 
   for (const sub of subscriptions) {
-
     try {
-
       await webpush.sendNotification(
         sub,
         payload
       );
 
-      active.push(sub);
+      successCount++;
+      remaining.push(sub);
 
     } catch (e) {
+      const status = e.statusCode;
 
-      if (
-        e.statusCode !== 404 &&
-        e.statusCode !== 410
-      ) {
+      if (status === 404 || status === 410) {
+        console.log("REMOVED EXPIRED PUSH SUBSCRIPTION");
+      } else {
+        remaining.push(sub);
+
         console.error(
           "PUSH ERROR:",
           e.message
         );
-
-        active.push(sub);
       }
     }
   }
 
-  subscriptions = active;
+  subscriptions = remaining;
 
-  sentAlerts.push(key);
+  saveJson(SUB_FILE, subscriptions);
 
-  sentAlerts = sentAlerts.slice(-3000);
+  if (successCount > 0) {
+    sentAlerts.push(key);
 
-  saveJson(SUBS_FILE, subscriptions);
+    if (sentAlerts.length > CONFIG.ALERT_CACHE_LIMIT) {
+      sentAlerts = sentAlerts.slice(
+        -CONFIG.ALERT_CACHE_LIMIT
+      );
+    }
 
-  saveJson(SENT_FILE, sentAlerts);
+    saveJson(ALERT_FILE, sentAlerts);
+  }
 }
 
-
 // ======================================================
-// MAIN SCANNER
+// MAIN SCAN
 // ======================================================
 
 async function runScan() {
-
   if (scanning) {
-    return;
+    return {
+      success: false,
+      message: "SCAN ALREADY RUNNING"
+    };
   }
 
   scanning = true;
 
   const started = Date.now();
 
-  lastError = null;
+  scanErrors = 0;
 
   try {
-
-    const symbols = await getTopSymbols();
-
-    lastSymbolCount = symbols.length;
+    const topSymbols = await getTopSymbols();
 
     const results = await mapLimit(
-      symbols,
+      topSymbols,
       CONFIG.CONCURRENCY,
       analyzeSymbol
     );
@@ -1148,7 +1083,6 @@ async function runScan() {
     signals = results
       .filter(Boolean)
       .sort((a, b) => {
-
         if (a.ready !== b.ready) {
           return a.ready ? -1 : 1;
         }
@@ -1156,58 +1090,58 @@ async function runScan() {
         return b.score - a.score;
       });
 
-    for (const signal of signals) {
+    const readySignals = signals.filter(
+      s => s.ready
+    );
 
-      if (signal.ready) {
-        await sendPush(signal);
-      }
+    for (const signal of readySignals) {
+      await sendPush(signal);
     }
 
     lastScan = new Date().toISOString();
 
     scanCount++;
 
-    lastScanDurationMs =
-      Date.now() - started;
+    scanDurationMs = Date.now() - started;
+
+    lastError = null;
 
     console.log(
-      "SCAN COMPLETE",
-      JSON.stringify({
-        version: VERSION,
-        symbols: symbols.length,
-        signals: signals.length,
-        ready: signals.filter(s => s.ready).length,
-        duration: lastScanDurationMs
-      })
+      `SCAN ${scanCount} | ` +
+      `${topSymbols.length} symbols | ` +
+      `${readySignals.length} ready | ` +
+      `${scanDurationMs}ms`
     );
 
-  } catch (e) {
+    return {
+      success: true,
+      count: signals.length
+    };
 
+  } catch (e) {
     lastError = e.message;
 
-    console.error("SCAN ERROR:", e);
+    console.error("SCAN ERROR:", e.message);
+
+    return {
+      success: false,
+      error: e.message
+    };
 
   } finally {
-
     scanning = false;
   }
 }
 
-
 // ======================================================
-// STATUS API
+// STATUS
 // ======================================================
 
-app.get("/api/status", (req, res) => {
+function getStatus() {
+  const tradable = signals.filter(s => s.ready);
 
-  const readySignals =
-    signals.filter(s => s.ready);
-
-  res.json({
-
+  return {
     online: true,
-
-    name: APP_NAME,
 
     version: VERSION,
 
@@ -1217,26 +1151,27 @@ app.get("/api/status", (req, res) => {
 
     error: lastError,
 
+    scanErrors,
+
     signalCount: signals.length,
 
-    tradableSignals: readySignals.length,
+    tradableSignals: tradable.length,
 
-    watchSignals:
-      signals.filter(s => !s.ready).length,
+    watchSignals: signals.length - tradable.length,
 
-    strongSignals:
-      readySignals.filter(
-        s => s.score >= CONFIG.MIN_READY_SCORE
-      ).length,
+    strongSignals: tradable.filter(
+      s => s.score >= CONFIG.MIN_READY_SCORE
+    ).length,
 
-    specialSignals:
-      readySignals.filter(s => s.special).length,
+    specialSignals: tradable.filter(
+      s => s.score >= CONFIG.SPECIAL_SCORE
+    ).length,
 
-    symbols: lastSymbolCount,
+    symbols: CONFIG.MAX_SYMBOLS,
 
     scanCount,
 
-    scanDurationMs: lastScanDurationMs,
+    scanDurationMs,
 
     pushConfigured,
 
@@ -1249,270 +1184,178 @@ app.get("/api/status", (req, res) => {
     minScore: CONFIG.MIN_READY_SCORE,
 
     specialScore: CONFIG.SPECIAL_SCORE
+  };
+}
 
+// ======================================================
+// API ROUTES
+// ======================================================
+
+app.get("/", (req, res) => {
+  res.json({
+    name: "FAROGH Trader PRO",
+    version: VERSION,
+    online: true,
+    message: "Bybit Futures Scanner Running"
   });
 });
 
-
-// ======================================================
-// SIGNALS API
-// ======================================================
+app.get("/api/status", (req, res) => {
+  res.json(getStatus());
+});
 
 app.get("/api/signals", (req, res) => {
-
   res.json({
-
     success: true,
-
-    name: APP_NAME,
-
+    name: "FAROGH Trader PRO",
     version: VERSION,
-
     updatedAt: lastScan,
-
     count: signals.length,
-
     signals
-
   });
 });
-
-
-// ======================================================
-// READY SIGNALS API
-// ======================================================
 
 app.get("/api/ready", (req, res) => {
-
-  const ready =
-    signals.filter(s => s.ready);
+  const ready = signals.filter(s => s.ready);
 
   res.json({
-
     success: true,
-
     version: VERSION,
-
     count: ready.length,
-
     signals: ready
-
   });
 });
-
-
-// ======================================================
-// VAPID PUBLIC KEY
-// ======================================================
 
 app.get("/api/vapid-public-key", (req, res) => {
-
   res.json({
-
     success: Boolean(VAPID_PUBLIC_KEY),
-
     publicKey: VAPID_PUBLIC_KEY || null
-
   });
 });
 
-
 // ======================================================
-// SUBSCRIBE
+// PUSH SUBSCRIBE
 // ======================================================
 
 app.post("/api/subscribe", (req, res) => {
-
   try {
-
-    const subscription = req.body;
+    const sub = req.body;
 
     if (
-      !subscription ||
-      !subscription.endpoint ||
-      !subscription.keys
+      !sub ||
+      !sub.endpoint ||
+      !sub.keys ||
+      !sub.keys.p256dh ||
+      !sub.keys.auth
     ) {
       return res.status(400).json({
         success: false,
-        error: "Invalid subscription"
+        error: "INVALID SUBSCRIPTION"
       });
     }
 
     const exists = subscriptions.some(
-      x => x.endpoint === subscription.endpoint
+      item => item.endpoint === sub.endpoint
     );
 
     if (!exists) {
+      subscriptions.push(sub);
 
-      subscriptions.push(subscription);
-
-      saveJson(SUBS_FILE, subscriptions);
+      saveJson(SUB_FILE, subscriptions);
     }
 
     res.json({
-
       success: true,
-
       subscriptions: subscriptions.length
-
     });
 
   } catch (e) {
-
     res.status(500).json({
-
       success: false,
-
       error: e.message
-
     });
   }
 });
-
 
 // ======================================================
 // TEST PUSH
 // ======================================================
 
 app.post("/api/test-push", async (req, res) => {
-
   if (!pushConfigured) {
-
     return res.status(400).json({
-
       success: false,
-
-      error: "VAPID not configured"
-
+      error: "VAPID NOT CONFIGURED"
     });
   }
 
-  if (subscriptions.length === 0) {
-
+  if (!subscriptions.length) {
     return res.status(400).json({
-
       success: false,
-
-      error: "No subscriptions"
-
+      error: "NO SUBSCRIPTIONS"
     });
   }
-
-  const payload = JSON.stringify({
-
-    title: "FAROGH Trader PRO",
-
-    body: "آزمایش اعلان با موفقیت ارسال شد",
-
-    data: {
-      url: "https://kia20k.github.io/FAR-Trader/"
-    }
-
-  });
 
   let sent = 0;
 
   for (const sub of subscriptions) {
-
     try {
-
       await webpush.sendNotification(
         sub,
-        payload
+        JSON.stringify({
+          title: "FAROGH Trader PRO",
+          body: "اعلان آزمایشی با موفقیت ارسال شد 🚀",
+          tag: "farogh-test"
+        })
       );
 
       sent++;
 
     } catch (e) {
-
       console.error("TEST PUSH ERROR:", e.message);
     }
   }
 
   res.json({
-
     success: sent > 0,
-
     sent,
-
-    subscriptions: subscriptions.length
-
+    total: subscriptions.length
   });
 });
-
 
 // ======================================================
 // MANUAL SCAN
 // ======================================================
 
 app.get("/api/scan", async (req, res) => {
-
-  if (scanning) {
-
-    return res.json({
-
-      success: true,
-
-      message: "Scan already running",
-
-      scanning: true
-
-    });
-  }
-
-  runScan();
+  const result = await runScan();
 
   res.json({
-
-    success: true,
-
-    message: "Scan started",
-
-    version: VERSION
-
+    ...result,
+    status: getStatus()
   });
 });
 
-
-// ======================================================
-// HEALTH CHECK
-// ======================================================
-
-app.get("/", (req, res) => {
+app.post("/api/scan", async (req, res) => {
+  const result = await runScan();
 
   res.json({
-
-    success: true,
-
-    name: APP_NAME,
-
-    version: VERSION,
-
-    message: "FAROGH Trader PRO is online",
-
-    status: "/api/status",
-
-    signals: "/api/signals",
-
-    ready: "/api/ready"
-
+    ...result,
+    status: getStatus()
   });
 });
-
 
 // ======================================================
 // START SERVER
 // ======================================================
 
 app.listen(PORT, () => {
-
-  console.log(
-    APP_NAME +
-    " V" +
-    VERSION +
-    " running on port " +
-    PORT
-  );
+  console.log("--------------------------------");
+  console.log("FAROGH TRADER PRO V" + VERSION);
+  console.log("BYBIT USDT PERPETUAL FUTURES");
+  console.log("TOP 50 TURNOVER SCANNER");
+  console.log("SIGNAL ONLY - NO AUTO TRADING");
+  console.log("--------------------------------");
 
   runScan();
 
