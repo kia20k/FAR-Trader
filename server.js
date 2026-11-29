@@ -477,8 +477,7 @@ function analyzeTrend(candles) {
   const ema50 = e50s.at(-1);
 
   const slope =
-    ema20s.at(-1) / ema20s.at(-5) - 1;
-
+    e20s.at(-1) / e20s.at(-5) - 1;
   const price = closes.at(-1);
 
   const bullish =
