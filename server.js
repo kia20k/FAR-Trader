@@ -1,6 +1,7 @@
 // ======================================================
-// FAR TRADER V8.0 PROFESSIONAL
+// FAR TRADER V8.2 PROFESSIONAL
 // BYBIT USDT PERPETUAL FUTURES
+// 100 SYMBOL AUTO SCANNER
 // TREND 1H | STRUCTURE 15M | ENTRY 5M
 // ======================================================
 
@@ -15,18 +16,19 @@ app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
 const PORT = process.env.PORT || 3000;
-const BYBIT_URL = "https://api.bybit.com";
+const BYBIT = "https://api.bybit.com";
 
-const VERSION = "8.0";
+const VERSION = "8.2";
+
 const SCAN_INTERVAL = 60000;
 
-const MAX_SYMBOLS = 20;
-const MIN_TURNOVER = 10000000;
+const MAX_SYMBOLS = 100;
+const MIN_TURNOVER = 5000000;
 
 const MIN_SCORE = 80;
-const SPECIAL_SCORE = 90;
+const SPECIAL_SCORE = 92;
 
-const CONCURRENCY = 4;
+const CONCURRENCY = 8;
 
 const SIGNAL_COOLDOWN = 30 * 60 * 1000;
 
@@ -38,6 +40,7 @@ let scanning = false;
 let lastError = null;
 
 let scanCount = 0;
+let scannedSymbols = 0;
 
 let instrumentCache = [];
 let instrumentCacheTime = 0;
@@ -46,7 +49,7 @@ const subscriptions = new Map();
 const notificationHistory = new Map();
 
 // ======================================================
-// PUSH
+// PUSH CONFIGURATION
 // ======================================================
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
@@ -83,31 +86,63 @@ function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
 }
 
-async function apiRequest(url) {
-
-    const response = await fetch(url, {
-        signal: AbortSignal.timeout(15000),
-        headers: {
-            "User-Agent": "FAR-Trader-V8"
-        }
-    });
-
-    if (!response.ok) {
-        throw new Error("Bybit HTTP " + response.status);
-    }
-
-    const data = await response.json();
-
-    if (data.retCode !== 0) {
-        throw new Error(data.retMsg || "Bybit API error");
-    }
-
-    return data.result;
+function safeNumber(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
 }
+
+// ======================================================
+// BYBIT REQUEST
+// ======================================================
+
+async function apiRequest(url, retries = 3) {
+
+    for (let attempt = 0; attempt < retries; attempt++) {
+
+        try {
+
+            const response = await fetch(url, {
+                signal: AbortSignal.timeout(15000),
+                headers: {
+                    "User-Agent": "FAR-Trader-V8.2"
+                }
+            });
+
+            if (!response.ok) {
+                throw new Error(
+                    "Bybit HTTP " + response.status
+                );
+            }
+
+            const data = await response.json();
+
+            if (data.retCode !== 0) {
+                throw new Error(
+                    data.retMsg || "Bybit API error"
+                );
+            }
+
+            return data.result;
+
+        } catch (error) {
+
+            if (attempt === retries - 1) {
+                throw error;
+            }
+
+            await sleep(500 * (attempt + 1));
+        }
+    }
+}
+
+// ======================================================
+// CONCURRENCY
+// ======================================================
 
 async function mapLimit(items, limit, callback) {
 
     const results = new Array(items.length);
+
     let index = 0;
 
     async function worker() {
@@ -119,13 +154,17 @@ async function mapLimit(items, limit, callback) {
             if (current >= items.length) return;
 
             try {
+
                 results[current] =
                     await callback(items[current]);
+
             } catch (error) {
+
                 console.error(
-                    "Worker error:",
+                    "Worker:",
                     error.message
                 );
+
                 results[current] = null;
             }
         }
@@ -133,7 +172,9 @@ async function mapLimit(items, limit, callback) {
 
     await Promise.all(
         Array.from(
-            { length: Math.min(limit, items.length) },
+            {
+                length: Math.min(limit, items.length)
+            },
             () => worker()
         )
     );
@@ -161,7 +202,7 @@ async function getInstruments() {
     for (let page = 0; page < 10; page++) {
 
         let url =
-            `${BYBIT_URL}/v5/market/instruments-info` +
+            `${BYBIT}/v5/market/instruments-info` +
             `?category=linear&limit=1000`;
 
         if (cursor) {
@@ -179,7 +220,7 @@ async function getInstruments() {
 
         if (!cursor || !list.length) break;
 
-        await sleep(150);
+        await sleep(200);
     }
 
     instrumentCache = all.filter(item =>
@@ -196,7 +237,7 @@ async function getInstruments() {
 }
 
 // ======================================================
-// TOP VOLUME SYMBOLS
+// TOP 100 VOLUME SYMBOLS
 // ======================================================
 
 async function getTopSymbols() {
@@ -204,7 +245,7 @@ async function getTopSymbols() {
     const instruments = await getInstruments();
 
     const result = await apiRequest(
-        `${BYBIT_URL}/v5/market/tickers?category=linear`
+        `${BYBIT}/v5/market/tickers?category=linear`
     );
 
     const allowed = new Set(
@@ -217,15 +258,18 @@ async function getTopSymbols() {
 
             allowed.has(item.symbol) &&
 
-            Number(item.turnover24h) >= MIN_TURNOVER &&
+            safeNumber(item.turnover24h) >=
+            MIN_TURNOVER &&
 
-            Number(item.lastPrice) > 0
+            safeNumber(item.lastPrice) > 0
 
         )
 
         .sort((a, b) =>
-            Number(b.turnover24h) -
-            Number(a.turnover24h)
+
+            safeNumber(b.turnover24h) -
+            safeNumber(a.turnover24h)
+
         )
 
         .slice(0, MAX_SYMBOLS)
@@ -233,11 +277,13 @@ async function getTopSymbols() {
         .map(item => ({
 
             symbol: item.symbol,
-            price: Number(item.lastPrice),
-            turnover: Number(item.turnover24h),
+
+            price: safeNumber(item.lastPrice),
+
+            turnover: safeNumber(item.turnover24h),
 
             change24h:
-                Number(item.price24hPcnt) * 100
+                safeNumber(item.price24hPcnt) * 100
 
         }));
 }
@@ -246,12 +292,12 @@ async function getTopSymbols() {
 // CANDLES
 // ======================================================
 
-async function getCandles(symbol, interval, limit = 150) {
+async function getCandles(symbol, interval, limit = 120) {
 
     const url =
-        `${BYBIT_URL}/v5/market/kline` +
+        `${BYBIT}/v5/market/kline` +
         `?category=linear` +
-        `&symbol=${symbol}` +
+        `&symbol=${encodeURIComponent(symbol)}` +
         `&interval=${interval}` +
         `&limit=${limit}`;
 
@@ -267,17 +313,25 @@ async function getCandles(symbol, interval, limit = 150) {
         .map(item => ({
 
             time: Number(item[0]),
+
             open: Number(item[1]),
+
             high: Number(item[2]),
+
             low: Number(item[3]),
+
             close: Number(item[4]),
+
             volume: Number(item[5]),
+
             turnover: Number(item[6])
 
         }))
 
         .filter(candle =>
+
             candle.time + intervalMs <= now
+
         )
 
         .sort((a, b) => a.time - b.time);
@@ -371,21 +425,18 @@ function atr(candles, period = 14) {
 
     for (let i = 1; i < candles.length; i++) {
 
-        const current = candles[i];
-        const previous = candles[i - 1];
+        const c = candles[i];
+        const p = candles[i - 1];
 
         ranges.push(
+
             Math.max(
 
-                current.high - current.low,
+                c.high - c.low,
 
-                Math.abs(
-                    current.high - previous.close
-                ),
+                Math.abs(c.high - p.close),
 
-                Math.abs(
-                    current.low - previous.close
-                )
+                Math.abs(c.low - p.close)
 
             )
         );
@@ -402,7 +453,14 @@ function atr(candles, period = 14) {
 
 function getLevels(candles) {
 
-    const recent = candles.slice(-30, -1);
+    const recent = candles.slice(-41, -1);
+
+    if (!recent.length) {
+        return {
+            support: 0,
+            resistance: 0
+        };
+    }
 
     return {
 
@@ -425,24 +483,18 @@ function getTrend(candles) {
 
     const closes = candles.map(c => c.close);
 
-    const ema20 = ema(closes, 20);
-    const ema50 = ema(closes, 50);
+    const e20 = ema(closes, 20);
+    const e50 = ema(closes, 50);
 
     const price = closes[closes.length - 1];
 
-    if (!ema20 || !ema50) return "NEUTRAL";
+    if (!e20 || !e50) return "NEUTRAL";
 
-    if (
-        price > ema20 &&
-        ema20 > ema50
-    ) {
+    if (price > e20 && e20 > e50) {
         return "BULLISH";
     }
 
-    if (
-        price < ema20 &&
-        ema20 < ema50
-    ) {
+    if (price < e20 && e20 < e50) {
         return "BEARISH";
     }
 
@@ -450,7 +502,7 @@ function getTrend(candles) {
 }
 
 // ======================================================
-// VOLUME FILTER
+// VOLUME
 // ======================================================
 
 function checkVolume(candles) {
@@ -465,11 +517,54 @@ function checkVolume(candles) {
 
     if (!avg) return false;
 
-    return last.volume >= avg * 1.2;
+    return last.volume >= avg * 1.3;
 }
 
 // ======================================================
-// PULLBACK DETECTION
+// FALSE BREAKOUT DETECTION
+// ======================================================
+
+function detectFakeBreakout(candles) {
+
+    if (candles.length < 25) return false;
+
+    const last = candles[candles.length - 1];
+
+    const previous = candles.slice(-21, -1);
+
+    const high = Math.max(
+        ...previous.map(c => c.high)
+    );
+
+    const low = Math.min(
+        ...previous.map(c => c.low)
+    );
+
+    const range = last.high - last.low;
+
+    if (range <= 0) return false;
+
+    const upperWick =
+        last.high - Math.max(last.open, last.close);
+
+    const lowerWick =
+        Math.min(last.open, last.close) - last.low;
+
+    const failedBullBreak =
+        last.high > high &&
+        last.close < high &&
+        upperWick / range > 0.35;
+
+    const failedBearBreak =
+        last.low < low &&
+        last.close > low &&
+        lowerWick / range > 0.35;
+
+    return failedBullBreak || failedBearBreak;
+}
+
+// ======================================================
+// PULLBACK
 // ======================================================
 
 function detectPullback(candles, side, atrValue) {
@@ -498,15 +593,17 @@ function detectPullback(candles, side, atrValue) {
             c.low <= e20 + tolerance &&
             c.low >= e50 - tolerance
 
-        ) || recent.some(c =>
-
-            c.low <= e50 + tolerance
-
         );
 
-        return touched &&
+        return (
+
+            touched &&
+
             last.close > last.open &&
-            last.close > e20;
+
+            last.close > e20
+
+        );
     }
 
     if (side === "SELL") {
@@ -516,15 +613,17 @@ function detectPullback(candles, side, atrValue) {
             c.high >= e20 - tolerance &&
             c.high <= e50 + tolerance
 
-        ) || recent.some(c =>
-
-            c.high >= e50 - tolerance
-
         );
 
-        return touched &&
+        return (
+
+            touched &&
+
             last.close < last.open &&
-            last.close < e20;
+
+            last.close < e20
+
+        );
     }
 
     return false;
@@ -575,7 +674,7 @@ function candleConfirmation(candles, side) {
 // LATE ENTRY FILTER
 // ======================================================
 
-function isLateEntry(candles, side, atrValue, change24h) {
+function isLateEntry(candles, atrValue, change24h) {
 
     if (!atrValue) return true;
 
@@ -592,13 +691,7 @@ function isLateEntry(candles, side, atrValue, change24h) {
 
     if (extension > 1.8) return true;
 
-    if (side === "BUY" && change24h > 35) {
-        return true;
-    }
-
-    if (side === "SELL" && change24h < -35) {
-        return true;
-    }
+    if (Math.abs(change24h) > 35) return true;
 
     return false;
 }
@@ -621,7 +714,7 @@ function validRSI(value, side) {
 }
 
 // ======================================================
-// ANALYZE SYMBOL
+// ANALYSIS ENGINE
 // ======================================================
 
 async function analyzeSymbol(item) {
@@ -649,46 +742,47 @@ async function analyzeSymbol(item) {
         }
 
         const trend1H = getTrend(h1);
+
         const trend15M = getTrend(m15);
+
         const trend5M = getTrend(m5);
 
         const closes15 = m15.map(c => c.close);
+
         const closes5 = m5.map(c => c.close);
 
-        const ema20_5 = ema(closes5, 20);
-        const ema50_5 = ema(closes5, 50);
+        const e20 = ema(closes5, 20);
+
+        const e50 = ema(closes5, 50);
 
         const rsi15 = rsi(closes15);
+
         const rsi5 = rsi(closes5);
 
         const levels = getLevels(m15);
 
         const atr15 = atr(m15);
+
         const atr5 = atr(m5);
 
-        const last5 = m5[m5.length - 1];
+        const last = m5[m5.length - 1];
 
-        const previous5 = m5[m5.length - 2];
-
-        const entryPrice = last5.close;
+        const entryPrice = last.close;
 
         if (
             !atr15 ||
             !atr5 ||
-            !entryPrice ||
-            !ema20_5 ||
-            !ema50_5
+            !e20 ||
+            !e50 ||
+            !entryPrice
         ) {
             return null;
         }
 
         const volumeStrong = checkVolume(m5);
 
-        const buyCandle =
-            candleConfirmation(m5, "BUY");
-
-        const sellCandle =
-            candleConfirmation(m5, "SELL");
+        const fakeBreakout =
+            detectFakeBreakout(m5);
 
         const buyPullback =
             detectPullback(m5, "BUY", atr5);
@@ -696,97 +790,80 @@ async function analyzeSymbol(item) {
         const sellPullback =
             detectPullback(m5, "SELL", atr5);
 
+        const buyCandle =
+            candleConfirmation(m5, "BUY");
+
+        const sellCandle =
+            candleConfirmation(m5, "SELL");
+
         let buyScore = 0;
+
         let sellScore = 0;
 
-        // ----------------------------------------------
-        // 1H TREND: 25
-        // ----------------------------------------------
+        // 1H TREND - 25
 
         if (trend1H === "BULLISH") buyScore += 25;
 
         if (trend1H === "BEARISH") sellScore += 25;
 
-        // ----------------------------------------------
-        // 15M STRUCTURE: 20
-        // ----------------------------------------------
+        // 15M TREND - 20
 
         if (trend15M === "BULLISH") buyScore += 20;
 
         if (trend15M === "BEARISH") sellScore += 20;
 
-        // ----------------------------------------------
-        // 5M EMA: 15
-        // ----------------------------------------------
+        // 5M EMA - 15
 
         if (
-            entryPrice > ema20_5 &&
-            ema20_5 > ema50_5
+            entryPrice > e20 &&
+            e20 > e50
         ) {
             buyScore += 15;
         }
 
         if (
-            entryPrice < ema20_5 &&
-            ema20_5 < ema50_5
+            entryPrice < e20 &&
+            e20 < e50
         ) {
             sellScore += 15;
         }
 
-        // ----------------------------------------------
-        // RSI: 10
-        // ----------------------------------------------
+        // RSI - 10
 
-        if (validRSI(rsi15, "BUY")) {
-            buyScore += 5;
-        }
+        if (validRSI(rsi15, "BUY")) buyScore += 5;
 
-        if (validRSI(rsi15, "SELL")) {
-            sellScore += 5;
-        }
+        if (validRSI(rsi5, "BUY")) buyScore += 5;
 
-        if (validRSI(rsi5, "BUY")) {
-            buyScore += 5;
-        }
+        if (validRSI(rsi15, "SELL")) sellScore += 5;
 
-        if (validRSI(rsi5, "SELL")) {
-            sellScore += 5;
-        }
+        if (validRSI(rsi5, "SELL")) sellScore += 5;
 
-        // ----------------------------------------------
-        // PULLBACK: 10
-        // ----------------------------------------------
+        // PULLBACK - 10
 
         if (buyPullback) buyScore += 10;
 
         if (sellPullback) sellScore += 10;
 
-        // ----------------------------------------------
-        // CANDLE: 10
-        // ----------------------------------------------
+        // CANDLE - 10
 
         if (buyCandle) buyScore += 10;
 
         if (sellCandle) sellScore += 10;
 
-        // ----------------------------------------------
-        // VOLUME: 5
-        // ----------------------------------------------
+        // VOLUME - 5
 
         if (volumeStrong) {
 
-            if (last5.close > last5.open) {
+            if (last.close > last.open) {
                 buyScore += 5;
             }
 
-            if (last5.close < last5.open) {
+            if (last.close < last.open) {
                 sellScore += 5;
             }
         }
 
-        // ----------------------------------------------
-        // SUPPORT / RESISTANCE: 5
-        // ----------------------------------------------
+        // SUPPORT / RESISTANCE - 5
 
         const supportDistance =
             Math.abs(entryPrice - levels.support) /
@@ -804,9 +881,11 @@ async function analyzeSymbol(item) {
             sellScore += 5;
         }
 
-        // ----------------------------------------------
-        // SELECT SIDE
-        // ----------------------------------------------
+        buyScore = clamp(buyScore, 0, 100);
+
+        sellScore = clamp(sellScore, 0, 100);
+
+        // SIDE SELECTION
 
         let side = "WAIT";
 
@@ -815,44 +894,55 @@ async function analyzeSymbol(item) {
             sellScore
         );
 
-        if (
+        const buyValid =
+
             buyScore >= MIN_SCORE &&
+
             buyScore > sellScore &&
+
             trend1H === "BULLISH" &&
+
             trend15M === "BULLISH" &&
+
             trend5M === "BULLISH" &&
+
             buyPullback &&
+
             buyCandle &&
-            volumeStrong
-        ) {
 
-            side = "BUY";
-            score = buyScore;
+            volumeStrong;
 
-        } else if (
+        const sellValid =
+
             sellScore >= MIN_SCORE &&
-            sellScore > buyScore &&
-            trend1H === "BEARISH" &&
-            trend15M === "BEARISH" &&
-            trend5M === "BEARISH" &&
-            sellPullback &&
-            sellCandle &&
-            volumeStrong
-        ) {
 
-            side = "SELL";
-            score = sellScore;
+            sellScore > buyScore &&
+
+            trend1H === "BEARISH" &&
+
+            trend15M === "BEARISH" &&
+
+            trend5M === "BEARISH" &&
+
+            sellPullback &&
+
+            sellCandle &&
+
+            volumeStrong;
+
+        if (!fakeBreakout) {
+
+            if (buyValid) side = "BUY";
+
+            if (sellValid) side = "SELL";
         }
 
-        // ----------------------------------------------
         // LATE ENTRY PROTECTION
-        // ----------------------------------------------
 
         if (
             side !== "WAIT" &&
             isLateEntry(
                 m5,
-                side,
                 atr5,
                 item.change24h
             )
@@ -860,9 +950,7 @@ async function analyzeSymbol(item) {
             side = "WAIT";
         }
 
-        // ----------------------------------------------
         // RISK MANAGEMENT
-        // ----------------------------------------------
 
         let entry = 0;
         let stopLoss = 0;
@@ -886,14 +974,18 @@ async function analyzeSymbol(item) {
                 entry - atr5
             );
 
+            const risk = entry - stopLoss;
+
+            const rewardRoom =
+                levels.resistance - entry;
+
             if (
+                risk <= 0 ||
                 stopLoss <= 0 ||
-                stopLoss >= entry
+                rewardRoom < risk * 1.2
             ) {
                 side = "WAIT";
             } else {
-
-                const risk = entry - stopLoss;
 
                 takeProfit1 = entry + risk;
                 takeProfit2 = entry + risk * 2;
@@ -918,7 +1010,13 @@ async function analyzeSymbol(item) {
 
             const risk = stopLoss - entry;
 
-            if (risk <= 0) {
+            const rewardRoom =
+                entry - levels.support;
+
+            if (
+                risk <= 0 ||
+                rewardRoom < risk * 1.2
+            ) {
                 side = "WAIT";
             } else {
 
@@ -942,10 +1040,6 @@ async function analyzeSymbol(item) {
             riskReward = 0;
         }
 
-        // ----------------------------------------------
-        // RESULT
-        // ----------------------------------------------
-
         return {
 
             symbol,
@@ -953,6 +1047,10 @@ async function analyzeSymbol(item) {
             side,
 
             score: round(score, 0),
+
+            buyScore,
+
+            sellScore,
 
             price: round(item.price),
 
@@ -973,7 +1071,9 @@ async function analyzeSymbol(item) {
             resistance: round(levels.resistance),
 
             trend1H,
+
             trend15M,
+
             trend5M,
 
             rsi15M: round(rsi15, 2),
@@ -981,6 +1081,8 @@ async function analyzeSymbol(item) {
             rsi5M: round(rsi5, 2),
 
             volumeStrong,
+
+            fakeBreakout,
 
             pullbackConfirmed:
                 side === "BUY"
@@ -1000,7 +1102,7 @@ async function analyzeSymbol(item) {
 
             change24h: round(item.change24h, 2),
 
-            candleTime: last5.time,
+            candleTime: last.time,
 
             updatedAt: new Date().toISOString()
 
@@ -1034,9 +1136,11 @@ async function sendPush(title, message) {
     const payload = JSON.stringify({
 
         title,
+
         body: message,
 
         icon: "./icon-192.png",
+
         badge: "./icon-192.png"
 
     });
@@ -1068,7 +1172,7 @@ async function sendPush(title, message) {
 }
 
 // ======================================================
-// SIGNAL NOTIFICATIONS
+// NOTIFICATIONS
 // ======================================================
 
 async function notifyNewSignals(newSignals) {
@@ -1100,16 +1204,16 @@ async function notifyNewSignals(newSignals) {
 
         const title = special
 
-            ? `⭐ FAR Trader V8 | ${signal.side} ویژه`
+            ? `⭐ FAR Trader V8.2 | ${signal.side} ویژه`
 
-            : `FAR Trader V8 | ${signal.side}`;
+            : `FAR Trader V8.2 | ${signal.side}`;
 
         const message =
 
             `${signal.symbol}` +
-            ` | امتیاز ${signal.score}` +
+            ` | امتیاز: ${signal.score}` +
             ` | ورود: ${signal.entry}` +
-            ` | حد ضرر: ${signal.stopLoss}` +
+            ` | SL: ${signal.stopLoss}` +
             ` | TP1: ${signal.takeProfit1}` +
             ` | TP2: ${signal.takeProfit2}` +
             ` | TP3: ${signal.takeProfit3}`;
@@ -1119,7 +1223,7 @@ async function notifyNewSignals(newSignals) {
 }
 
 // ======================================================
-// MARKET SCANNER
+// SCANNER
 // ======================================================
 
 async function scanMarket() {
@@ -1130,7 +1234,7 @@ async function scanMarket() {
 
     lastError = null;
 
-    console.log("FAR Trader V8 scanning...");
+    console.log("FAR Trader V8.2 scanning...");
 
     try {
 
@@ -1172,6 +1276,8 @@ async function scanMarket() {
 
         signals = valid;
 
+        scannedSymbols = topSymbols.length;
+
         history.unshift({
 
             time: new Date().toISOString(),
@@ -1204,13 +1310,13 @@ async function scanMarket() {
 
         console.log(
 
-            "V8 Scan completed:",
+            "V8.2 completed:",
 
             valid.length,
 
             "symbols",
 
-            "| Signals:",
+            "| Active:",
 
             valid.filter(
                 s => s.side !== "WAIT"
@@ -1230,7 +1336,6 @@ async function scanMarket() {
     } finally {
 
         scanning = false;
-
     }
 }
 
@@ -1252,7 +1357,7 @@ app.get("/", (req, res) => {
         <meta name="viewport"
               content="width=device-width, initial-scale=1">
 
-        <title>FAR Trader V8</title>
+        <title>FAR Trader V8.2</title>
 
         <style>
 
@@ -1290,7 +1395,7 @@ app.get("/", (req, res) => {
 
         <div class="box">
 
-            <h1>FAR Trader V8 🚀</h1>
+            <h1>FAR Trader V8.2 🚀</h1>
 
             <h2 class="green">
                 Backend Online
@@ -1300,6 +1405,8 @@ app.get("/", (req, res) => {
 
             <p>Bybit USDT Perpetual</p>
 
+            <p>Top 100 Volume Symbols</p>
+
             <p>Trend 1H | Structure 15M | Entry 5M</p>
 
             <p>Auto Scan: 60 Seconds</p>
@@ -1308,13 +1415,9 @@ app.get("/", (req, res) => {
 
             <a href="/api/signals">API Signals</a>
 
-            <a href="/api/strong-signals">
-                Strong Signals
-            </a>
+            <a href="/api/strong-signals">Strong Signals</a>
 
-            <a href="/api/special-signals">
-                Special Signals
-            </a>
+            <a href="/api/special-signals">Special Signals</a>
 
         </div>
 
@@ -1347,7 +1450,8 @@ app.get("/api/status", (req, res) => {
         signalCount: signals.length,
 
         strongSignals: signals.filter(
-            s => s.side !== "WAIT"
+            s => s.side !== "WAIT" &&
+            s.score >= MIN_SCORE
         ).length,
 
         specialSignals: signals.filter(
@@ -1356,7 +1460,7 @@ app.get("/api/status", (req, res) => {
                 s.score >= SPECIAL_SCORE
         ).length,
 
-        symbols: signals.length,
+        symbols: scannedSymbols,
 
         scanCount,
 
@@ -1367,7 +1471,13 @@ app.get("/api/status", (req, res) => {
 
         subscriptions: subscriptions.size,
 
-        interval: SCAN_INTERVAL
+        interval: SCAN_INTERVAL,
+
+        maxSymbols: MAX_SYMBOLS,
+
+        minScore: MIN_SCORE,
+
+        specialScore: SPECIAL_SCORE
 
     });
 
@@ -1489,14 +1599,14 @@ app.post("/api/scan", (req, res) => {
 
         success: true,
 
-        message: "Scan started"
+        message: "V8.2 scan started"
 
     });
 
 });
 
 // ======================================================
-// PUSH PUBLIC KEY
+// PUSH KEY
 // ======================================================
 
 app.get("/api/push/public-key", (req, res) => {
@@ -1595,7 +1705,9 @@ app.listen(PORT, () => {
     scanMarket();
 
     setInterval(() => {
+
         scanMarket();
+
     }, SCAN_INTERVAL);
 
 });
