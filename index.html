@@ -3,570 +3,473 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#08111f">
-<meta name="description" content="FAR Trader V8.4 - Bybit Futures Signal Scanner">
+<meta name="description" content="FAROGH Trader PRO - Bybit Futures Scanner">
 <link rel="manifest" href="./manifest.webmanifest">
-<title>FAR Trader V8.4</title><style>
+<title>FAROGH Trader PRO</title><style>
 :root{
-  --bg:#08111f;
-  --panel:#101d30;
-  --panel2:#14243a;
-  --border:#263952;
-  --text:#edf4ff;
-  --muted:#91a5bd;
-  --green:#19d69b;
-  --red:#ff647c;
-  --yellow:#ffc857;
-  --blue:#54a9ff;
+--bg:#08111f;--panel:#101d30;--panel2:#14243a;
+--border:#263952;--text:#edf4ff;--muted:#91a5bd;
+--green:#19d69b;--red:#ff647c;--yellow:#ffc857;--blue:#54a9ff
 }
 *{box-sizing:border-box}
 body{
-  margin:0;
-  background:linear-gradient(180deg,#08111f,#0b1728);
-  color:var(--text);
-  font-family:Tahoma,Arial,sans-serif;
-  font-size:14px;
+margin:0;background:linear-gradient(180deg,#08111f,#0b1728);
+color:var(--text);font-family:Tahoma,Arial,sans-serif;font-size:14px
 }
 .container{max-width:1000px;margin:auto;padding:14px}
 header{
-  background:linear-gradient(135deg,#142c48,#0e1b2e);
-  border:1px solid var(--border);
-  border-radius:18px;
-  padding:18px;
-  margin-bottom:13px;
+background:linear-gradient(135deg,#142c48,#0e1b2e);
+border:1px solid var(--border);border-radius:18px;
+padding:18px;margin-bottom:13px
 }
-.logo{font-size:25px;font-weight:bold;color:#fff}
+.logo{font-size:25px;font-weight:bold;color:white}
 .version{color:var(--green);font-size:12px;margin-top:7px}
 .subtitle{color:var(--muted);font-size:12px;margin-top:10px;line-height:2}
-.statusbar{
-  display:flex;align-items:center;gap:8px;
-  margin-top:12px;color:var(--muted);font-size:12px;
-}
+.statusbar{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--muted);font-size:12px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--yellow)}
 .dot.online{background:var(--green);box-shadow:0 0 10px var(--green)}
 .dot.offline{background:var(--red)}
-.grid{
-  display:grid;
-  grid-template-columns:repeat(4,1fr);
-  gap:9px;margin-bottom:13px;
-}
-.stat{
-  background:var(--panel);
-  border:1px solid var(--border);
-  border-radius:13px;
-  padding:13px 8px;text-align:center;
-}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:13px}
+.stat{background:var(--panel);border:1px solid var(--border);border-radius:13px;padding:13px 8px;text-align:center}
 .stat b{display:block;font-size:23px;margin-bottom:7px}
 .stat span{font-size:11px;color:var(--muted)}
-.green{color:var(--green)}
-.red{color:var(--red)}
-.yellow{color:var(--yellow)}
-.blue{color:var(--blue)}
-.panel{
-  background:var(--panel);
-  border:1px solid var(--border);
-  border-radius:15px;
-  padding:14px;margin-bottom:13px;
-}
+.green{color:var(--green)}.red{color:var(--red)}
+.yellow{color:var(--yellow)}.blue{color:var(--blue)}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:15px;padding:14px;margin-bottom:13px}
 .panel h3{margin:0 0 13px;font-size:15px}
 .buttons{display:flex;gap:8px;flex-wrap:wrap}
-button{
-  border:0;border-radius:10px;padding:12px 15px;
-  background:#1b3655;color:white;font-weight:bold;
-  font-family:inherit;cursor:pointer;font-size:12px;
-}
+button{border:0;border-radius:10px;padding:12px 15px;background:#1b3655;color:white;font-weight:bold;font-family:inherit;cursor:pointer;font-size:12px}
 button.primary{background:#087fbd}
 button.greenbtn{background:#087d60}
 button.warn{background:#73551a}
 button:disabled{opacity:.5;cursor:not-allowed}
-select{
-  background:#0b192a;color:white;border:1px solid var(--border);
-  border-radius:9px;padding:10px;font-family:inherit;
-}
-.note{
-  color:var(--muted);font-size:11px;line-height:2;margin-top:10px
-}
-.message{
-  padding:11px;border-radius:10px;margin-top:10px;
-  background:#172a42;color:#cbd9ea;font-size:12px;line-height:2;
-}
+.note{color:var(--muted);font-size:11px;line-height:2;margin-top:10px}
+.message{padding:11px;border-radius:10px;margin-top:10px;background:#172a42;color:#cbd9ea;font-size:12px;line-height:2;overflow-wrap:anywhere}
 .message.error{background:#3a1c2a;color:#ffb7c3}
 .message.success{background:#10372e;color:#a8ffe1}
 .tabs{display:flex;gap:7px;overflow:auto;margin-bottom:12px}
-.tab{
-  white-space:nowrap;background:#14243a;color:#9eb2ca;
-  border:1px solid var(--border);padding:10px 13px;
-}
+.tab{white-space:nowrap;background:#14243a;color:#9eb2ca;border:1px solid var(--border);padding:10px 13px}
 .tab.active{background:#087fbd;color:white}
-.signal{
-  background:#0c192a;border:1px solid var(--border);
-  border-radius:13px;padding:13px;margin-bottom:10px;
-}
-.signal-head{
-  display:flex;justify-content:space-between;
-  align-items:center;gap:8px;flex-wrap:wrap;
-}
+.signal{background:#0c192a;border:1px solid var(--border);border-radius:13px;padding:13px;margin-bottom:10px}
+.signal-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .symbol{font-size:17px;font-weight:bold}
-.badge{
-  display:inline-block;padding:5px 9px;border-radius:7px;
-  font-size:11px;font-weight:bold;background:#263952;color:#dceaff;
-}
+.badge{display:inline-block;padding:5px 9px;border-radius:7px;font-size:11px;font-weight:bold;background:#263952;color:#dceaff}
 .badge.buy{background:#104936;color:#73f5bd}
 .badge.sell{background:#4b2030;color:#ff9daf}
 .badge.wait{background:#47391c;color:#ffe09a}
 .badge.block{background:#48252a;color:#ffadb5}
 .score{font-size:12px;color:var(--yellow)}
-.details{
-  display:grid;grid-template-columns:repeat(3,1fr);
-  gap:7px;margin-top:12px;
-}
-.detail{
-  background:#14243a;border-radius:8px;padding:9px 6px;
-  text-align:center;min-width:0;
-}
+.details{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:12px}
+.detail{background:#14243a;border-radius:8px;padding:9px 6px;text-align:center;min-width:0}
 .detail small{display:block;color:var(--muted);font-size:10px;margin-bottom:6px}
 .detail b{font-size:12px;overflow-wrap:anywhere}
-.reason{
-  margin-top:10px;padding:9px;background:#17283e;
-  border-radius:8px;color:#c5d6e9;font-size:11px;line-height:1.9
-}
-.progress{
-  height:6px;background:#263952;border-radius:10px;
-  margin-top:9px;overflow:hidden
-}
+.reason{margin-top:10px;padding:9px;background:#17283e;border-radius:8px;color:#c5d6e9;font-size:11px;line-height:1.9}
+.progress{height:6px;background:#263952;border-radius:10px;margin-top:9px;overflow:hidden}
 .progress span{display:block;height:100%;background:var(--blue)}
-.empty{
-  text-align:center;color:var(--muted);padding:25px 10px;
-  line-height:2;font-size:12px
-}
+.empty{text-align:center;color:var(--muted);padding:25px 10px;line-height:2;font-size:12px}
 .footer{text-align:center;color:#71869f;font-size:10px;padding:15px}
-.hidden{display:none!important}
 @media(max-width:600px){
-  .grid{grid-template-columns:repeat(2,1fr)}
-  .details{grid-template-columns:repeat(2,1fr)}
-  .logo{font-size:22px}
-  .container{padding:10px}
+.grid{grid-template-columns:repeat(2,1fr)}
+.details{grid-template-columns:repeat(2,1fr)}
+.logo{font-size:22px}
+.container{padding:10px}
 }
 </style></head><body>
 <div class="container"><header>
-  <div class="logo">🚀 FAR TRADER</div>
-  <div class="version">PROFESSIONAL FUTURES SCANNER — V8.4</div>
-  <div class="subtitle">
-    اسکن هوشمند بازار فیوچرز Bybit<br>
-    روند 1H | ساختار 15M | نقطه ورود 5M<br>
-    فقط نمایش سیگنال — بدون معامله خودکار
-  </div>
-  <div class="statusbar">
-    <span class="dot" id="connectionDot"></span>
-    <span id="connectionText">در حال اتصال به سرور...</span>
-    <span id="lastUpdate" style="margin-right:auto"></span>
-  </div>
+<div class="logo">🚀 FAROGH Trader PRO</div>
+<div class="version">PROFESSIONAL FUTURES SCANNER — V8.8 UI</div>
+<div class="subtitle">
+اسکن هوشمند فیوچرز Bybit<br>
+روند 1H | ساختار 15M | نقطه ورود 5M<br>
+۵۰ رمزارز برتر از نظر حجم معاملات<br>
+فقط نمایش سیگنال — بدون معامله خودکار
+</div>
+<div class="statusbar">
+<span class="dot" id="connectionDot"></span>
+<span id="connectionText">در حال اتصال...</span>
+<span id="lastUpdate" style="margin-right:auto"></span>
+</div>
 </header><section class="grid">
-  <div class="stat"><b id="symbols" class="blue">—</b><span>نمادهای اسکن‌شده</span></div>
-  <div class="stat"><b id="watchCount" class="yellow">—</b><span>فرصت‌های تحت نظر</span></div>
-  <div class="stat"><b id="tradableCount" class="green">—</b><span>سیگنال آماده ورود</span></div>
-  <div class="stat"><b id="specialCount" class="red">—</b><span>سیگنال ویژه</span></div>
+<div class="stat"><b id="symbols" class="blue">—</b><span>نمادهای منتخب بازار</span></div>
+<div class="stat"><b id="watchCount" class="yellow">—</b><span>فرصت‌های تحت نظر</span></div>
+<div class="stat"><b id="tradableCount" class="green">—</b><span>سیگنال آماده ورود</span></div>
+<div class="stat"><b id="specialCount" class="red">—</b><span>سیگنال ویژه</span></div>
 </section><section class="panel">
-  <h3>⚙️ کنترل پنل</h3>
-  <div class="buttons">
-    <button class="primary" onclick="manualScan()" id="scanBtn">🔄 اسکن مجدد</button>
-    <button class="greenbtn" onclick="enableNotifications()" id="pushBtn">🔔 فعال‌سازی اعلان</button>
-    <button class="warn" onclick="testNotification()">🧪 آزمایش اعلان</button>
-  </div>
-  <div class="message" id="mainMessage">
-    در حال دریافت اطلاعات بازار...
-  </div>
-  <div class="note">
-    بروزرسانی خودکار هر ۶۰ ثانیه انجام می‌شود.
-    امتیاز سیگنال، احتمال موفقیت یا درصد سود نیست.
-  </div>
+<h3>⚙️ کنترل پنل</h3>
+<div class="buttons">
+<button class="primary" onclick="manualScan()" id="scanBtn">🔄 اسکن مجدد</button>
+<button class="greenbtn" onclick="enableNotifications()" id="pushBtn">🔔 فعال‌سازی اعلان</button>
+<button class="warn" onclick="testNotification()" id="testBtn">🧪 آزمایش اعلان</button>
+</div>
+<div class="message" id="mainMessage">در حال دریافت اطلاعات بازار...</div>
+<div class="note">
+بروزرسانی خودکار هر ۶۰ ثانیه انجام می‌شود.<br>
+امتیاز سیگنال، احتمال موفقیت یا درصد سود نیست.
+</div>
 </section><section class="panel">
-  <h3>📊 وضعیت اسکن بازار</h3>
-  <div class="details">
-    <div class="detail"><small>نسخه سرور</small><b id="serverVersion">—</b></div>
-    <div class="detail"><small>تعداد اسکن</small><b id="scanCount">—</b></div>
-    <div class="detail"><small>زمان آخرین اسکن</small><b id="scanTime">—</b></div>
-    <div class="detail"><small>مدت اسکن</small><b id="scanDuration">—</b></div>
-    <div class="detail"><small>حداقل امتیاز</small><b id="minScore">—</b></div>
-    <div class="detail"><small>حد امتیاز ویژه</small><b id="specialScore">—</b></div>
-  </div>
+<h3>📊 وضعیت اسکن بازار</h3>
+<div class="details">
+<div class="detail"><small>نسخه سرور</small><b id="serverVersion">—</b></div>
+<div class="detail"><small>تعداد اسکن</small><b id="scanCount">—</b></div>
+<div class="detail"><small>زمان آخرین اسکن</small><b id="scanTime">—</b></div>
+<div class="detail"><small>مدت اسکن</small><b id="scanDuration">—</b></div>
+<div class="detail"><small>حداقل امتیاز</small><b id="minScore">—</b></div>
+<div class="detail"><small>حد امتیاز ویژه</small><b id="specialScore">—</b></div>
+<div class="detail"><small>وضعیت اعلان سرور</small><b id="pushStatus">—</b></div>
+<div class="detail"><small>اشتراک اعلان</small><b id="subscriptionCount">—</b></div>
+</div>
 </section><section class="panel">
-  <h3>📌 فیلتر سیگنال‌ها</h3>
-  <div class="tabs">
-    <button class="tab active" data-filter="all" onclick="setFilter('all',this)">همه فرصت‌ها</button>
-    <button class="tab" data-filter="ready" onclick="setFilter('ready',this)">آماده ورود</button>
-    <button class="tab" data-filter="buy" onclick="setFilter('buy',this)">BUY</button>
-    <button class="tab" data-filter="sell" onclick="setFilter('sell',this)">SELL</button>
-    <button class="tab" data-filter="watch" onclick="setFilter('watch',this)">در انتظار</button>
-    <button class="tab" data-filter="special" onclick="setFilter('special',this)">ویژه</button>
-  </div>
-  <div id="signalsList">
-    <div class="empty">در حال بارگذاری فرصت‌های معاملاتی...</div>
-  </div>
+<h3>📌 فیلتر سیگنال‌ها</h3>
+<div class="tabs">
+<button class="tab active" onclick="setFilter('all',this)">همه</button>
+<button class="tab" onclick="setFilter('ready',this)">آماده ورود</button>
+<button class="tab" onclick="setFilter('buy',this)">BUY</button>
+<button class="tab" onclick="setFilter('sell',this)">SELL</button>
+<button class="tab" onclick="setFilter('watch',this)">در انتظار</button>
+<button class="tab" onclick="setFilter('special',this)">ویژه</button>
+</div>
+<div id="signalsList">
+<div class="empty">در حال بارگذاری...</div>
+</div>
 </section><section class="panel">
-  <h3>🛡️ قوانین مدیریت ریسک</h3>
-  <div class="note">
-    • قبل از ورود، کندل تأیید باید بسته شده باشد.<br>
-    • حد ضرر را قبل از ورود مشخص کن.<br>
-    • سیگنال بدون حد ضرر معتبر نیست.<br>
-    • امتیاز بالا به معنی تضمین سود نیست.<br>
-    • ابتدا تمام سیگنال‌ها را در حساب دمو بررسی کن.<br>
-    • این برنامه هیچ معامله‌ای را به‌صورت خودکار انجام نمی‌دهد.
-  </div>
+<h3>🛡️ قوانین مدیریت ریسک</h3>
+<div class="note">
+• فقط پس از بسته‌شدن کندل تأیید وارد معامله شو.<br>
+• حد ضرر باید قبل از ورود مشخص باشد.<br>
+• سیگنال بدون حد ضرر معتبر نیست.<br>
+• امتیاز بالا تضمین سود نیست.<br>
+• ابتدا همه سیگنال‌ها را در حساب دمو بررسی کن.<br>
+• برنامه هیچ معامله‌ای را خودکار انجام نمی‌دهد.
+</div>
 </section><div class="footer">
-  FAR Trader V8.4 | Bybit USDT Perpetual<br>
-  Signal Only — Educational & Analytical Tool
-</div></div><script>
+FAROGH Trader PRO | Bybit USDT Perpetual<br>
+Signal Only — Educational & Analytical Tool
+</div>
+</div><script>
 const API = "https://far-trader-v68.onrender.com";
 
 let allSignals = [];
 let currentFilter = "all";
 let loading = false;
-let lastSignalIds = new Set();
 
 const $ = id => document.getElementById(id);
 
 function number(value){
-  if(value === null || value === undefined || value === "") return "—";
-  const n = Number(value);
-  if(!Number.isFinite(n)) return "—";
-  return n.toLocaleString("en-US",{maximumFractionDigits:8});
+if(value === null || value === undefined || value === "") return "—";
+const n = Number(value);
+if(!Number.isFinite(n)) return "—";
+return n.toLocaleString("en-US",{maximumFractionDigits:8});
 }
 
 function timeFormat(value){
-  if(!value) return "—";
-  const d = new Date(value);
-  if(Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+if(!value) return "—";
+const d = new Date(value);
+if(Number.isNaN(d.getTime())) return "—";
+return d.toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
 }
 
-async function api(path, options={}){
-  const response = await fetch(API + path,{
-    ...options,
-    headers:{
-      "Content-Type":"application/json",
-      ...(options.headers || {})
-    },
-    cache:"no-store"
-  });
-  const text = await response.text();
-  let data;
-  try{ data = JSON.parse(text); }
-  catch(e){ throw new Error("پاسخ سرور JSON معتبر نیست: " + text.slice(0,100)); }
-  if(!response.ok) throw new Error(data.error || data.message || "خطای HTTP " + response.status);
-  return data;
+async function api(path,options={}){
+const response = await fetch(API + path,{
+...options,
+headers:{
+"Content-Type":"application/json",
+...(options.headers || {})
+},
+cache:"no-store"
+});
+const raw = await response.text();
+let data;
+try{data=JSON.parse(raw);}
+catch(e){throw new Error("پاسخ سرور JSON معتبر نیست: "+raw.slice(0,100));}
+if(!response.ok) throw new Error(data.error || data.message || "HTTP "+response.status);
+return data;
 }
 
 function setConnection(online,message){
-  $("connectionDot").className = "dot " + (online ? "online" : "offline");
-  $("connectionText").textContent = message;
+$("connectionDot").className="dot "+(online?"online":"offline");
+$("connectionText").textContent=message;
 }
 
 function showMessage(message,type=""){
-  const el = $("mainMessage");
-  el.textContent = message;
-  el.className = "message " + type;
+$("mainMessage").textContent=message;
+$("mainMessage").className="message "+type;
 }
 
 function getArray(data){
-  if(Array.isArray(data)) return data;
-  if(Array.isArray(data?.signals)) return data.signals;
-  if(Array.isArray(data?.data)) return data.data;
-  if(Array.isArray(data?.results)) return data.results;
-  return [];
+if(Array.isArray(data)) return data;
+if(Array.isArray(data?.signals)) return data.signals;
+if(Array.isArray(data?.data)) return data.data;
+if(Array.isArray(data?.results)) return data.results;
+return [];
 }
 
 async function loadStatus(){
-  const data = await api("/api/status");
+const data=await api("/api/status");
 
-  setConnection(data.online === true,"اتصال موفق به سرور V" + (data.version || "—"));
+setConnection(data.online===true,"اتصال موفق به سرور V"+(data.version||"—"));
 
-  $("serverVersion").textContent = data.version || "—";
-  $("symbols").textContent = data.symbols ?? "—";
-  $("watchCount").textContent = data.watchSignals ?? data.signalCount ?? "—";
-  $("tradableCount").textContent = data.tradableSignals ?? "—";
-  $("specialCount").textContent = data.specialSignals ?? "—";
-  $("scanCount").textContent = data.scanCount ?? "—";
-  $("scanTime").textContent = timeFormat(data.lastScan);
-  $("scanDuration").textContent = data.scanDurationMs != null ? number(data.scanDurationMs) + " ms" : "—";
-  $("minScore").textContent = data.minScore ?? "—";
-  $("specialScore").textContent = data.specialScore ?? "—";
-  $("lastUpdate").textContent = "بروزرسانی: " + timeFormat(new Date());
+$("serverVersion").textContent=data.version||"—";
+$("symbols").textContent=data.symbols??"—";
+$("watchCount").textContent=data.watchSignals??"—";
+$("tradableCount").textContent=data.tradableSignals??"—";
+$("specialCount").textContent=data.specialSignals??"—";
+$("scanCount").textContent=data.scanCount??"—";
+$("scanTime").textContent=timeFormat(data.lastScan);
+$("scanDuration").textContent=data.scanDurationMs!=null?number(data.scanDurationMs)+" ms":"—";
+$("minScore").textContent=data.minScore??"—";
+$("specialScore").textContent=data.specialScore??"—";
+$("pushStatus").textContent=data.pushConfigured?"فعال":"غیرفعال";
+$("subscriptionCount").textContent=data.subscriptions??"—";
+$("lastUpdate").textContent="بروزرسانی: "+timeFormat(new Date());
 
-  if(data.error){
-    showMessage("خطای گزارش‌شده سرور: " + data.error,"error");
-  }else if(data.pushConfigured === false){
-    showMessage("سرور آنلاین است. برای فعال شدن اعلان‌ها، تنظیمات VAPID در سرور باید انجام شود.","");
-  }else{
-    showMessage("اتصال برقرار است؛ اطلاعات بازار با موفقیت دریافت شد.","success");
-  }
-
-  return data;
+if(data.error){
+showMessage("خطای سرور: "+data.error,"error");
+}else if(data.pushConfigured===false){
+showMessage("سرور آنلاین است؛ اما تنظیمات اعلان سرور کامل نیست.","");
+}else{
+showMessage("اتصال برقرار است؛ اطلاعات سرور دریافت شد.","success");
+}
+return data;
 }
 
 async function loadSignals(){
-  let data;
-  try{
-    data = await api("/api/signals");
-  }catch(e){
-    data = await api("/api/watch-signals");
-  }
-
-  let signals = getArray(data);
-
-  if(!signals.length){
-    try{
-      const watch = await api("/api/watch-signals");
-      signals = getArray(watch);
-    }catch(e){}
-  }
-
-  allSignals = signals;
-  renderSignals();
-  return signals;
+const data=await api("/api/signals");
+allSignals=getArray(data);
+renderSignals();
+return allSignals;
 }
 
 async function refreshAll(){
-  if(loading) return;
-  loading = true;
-  try{
-    await loadStatus();
-    await loadSignals();
-  }catch(error){
-    setConnection(false,"خطا در اتصال به سرور");
-    showMessage(error.message || "خطای ناشناخته در دریافت اطلاعات","error");
-  }finally{
-    loading = false;
-  }
+if(loading)return;
+loading=true;
+try{
+await loadStatus();
+await loadSignals();
+}catch(error){
+setConnection(false,"خطا در اتصال به سرور");
+showMessage(error.message||"خطای دریافت اطلاعات","error");
+}finally{
+loading=false;
+}
 }
 
 function normalizeSide(s){
-  const side = String(s?.candidateSide || s?.side || s?.direction || "").toUpperCase();
-  if(side === "BUY" || side === "LONG") return "BUY";
-  if(side === "SELL" || side === "SHORT") return "SELL";
-  return "WAIT";
+const side=String(s?.side||s?.direction||s?.candidateSide||"").toUpperCase();
+if(side==="BUY"||side==="LONG")return "BUY";
+if(side==="SELL"||side==="SHORT")return "SELL";
+return "WAIT";
 }
 
-function statusText(s){
-  const value = String(s?.candidateStatus || s?.status || "").toUpperCase();
-  const map = {
-    READY:"آماده ورود",
-    WAIT:"در انتظار شرایط مناسب",
-    WAIT_PULLBACK:"در انتظار پولبک",
-    WAIT_CONFIRMATION:"در انتظار تأیید کندل",
-    WAIT_VOLUME:"در انتظار افزایش حجم",
-    WAIT_RSI:"در انتظار تأیید RSI",
-    BLOCKED_LATE_ENTRY:"ورود دیرهنگام — ورود ممنوع",
-    BLOCKED_RISK:"ریسک نامناسب — ورود ممنوع",
-    BLOCKED_FAKE_BREAKOUT:"احتمال شکست جعلی",
-    WATCH:"تحت نظر"
-  };
-  return map[value] || value || "در حال بررسی";
-}
-
-function statusClass(s){
-  const value = String(s?.candidateStatus || s?.status || "").toUpperCase();
-  if(value === "READY") return "buy";
-  if(value.includes("BLOCKED")) return "block";
-  return "wait";
+function rawStatus(s){
+return String(s?.status||s?.candidateStatus||s?.signalStatus||"").toUpperCase();
 }
 
 function isReady(s){
-  return String(s?.candidateStatus || s?.status || "").toUpperCase() === "READY" ||
-    (normalizeSide(s) !== "WAIT" && s?.signalType !== "WATCH");
+return rawStatus(s)==="READY";
+}
+
+function isBlocked(s){
+return rawStatus(s).includes("BLOCKED");
 }
 
 function scoreOf(s){
-  return Number(s?.readinessScore ?? s?.score ?? s?.directionScore ?? 0);
+return Number(s?.score??s?.readinessScore??s?.directionScore??0);
 }
 
-function signalCard(s){
-  const side = normalizeSide(s);
-  const ready = isReady(s);
-  const symbol = s.symbol || "UNKNOWN";
-  const score = scoreOf(s);
-  const status = statusText(s);
-  const statusCls = statusClass(s);
+function statusText(s){
+const value=rawStatus(s);
+const map={
+READY:"آماده ورود",
+WAIT:"در انتظار شرایط مناسب",
+WATCH:"تحت نظر",
+WAIT_PULLBACK:"در انتظار پولبک",
+WAIT_CONFIRMATION:"در انتظار تأیید کندل",
+WAIT_VOLUME:"در انتظار افزایش حجم",
+WAIT_RSI:"در انتظار تأیید RSI",
+BLOCKED_LATE_ENTRY:"ورود دیرهنگام — ورود ممنوع",
+BLOCKED_RISK:"ریسک نامناسب — ورود ممنوع",
+BLOCKED_FAKE_BREAKOUT:"احتمال شکست جعلی"
+};
+return map[value]||value||"در حال بررسی";
+}
 
-  const entry = s.entry ?? s.entryPrice;
-  const sl = s.stopLoss ?? s.sl;
-  const tp1 = s.takeProfit1 ?? s.tp1;
-  const tp2 = s.takeProfit2 ?? s.tp2;
-  const tp3 = s.takeProfit3 ?? s.tp3;
-
-  const sideBadge = side === "BUY"
-    ? '<span class="badge buy">BUY 🟢</span>'
-    : side === "SELL"
-      ? '<span class="badge sell">SELL 🔴</span>'
-      : '<span class="badge wait">WAIT ⏳</span>';
-
-  const special = score >= 92
-    ? '<span class="badge" style="background:#493b18;color:#ffe39a">ویژه ⭐</span>'
-    : "";
-
-  const reason = s.reason || s.message || s.blockReason || status;
-
-  return `
-  <article class="signal">
-    <div class="signal-head">
-      <div>
-        <span class="symbol">${escapeHtml(symbol)}</span>
-        <div style="margin-top:7px">${sideBadge} ${special}</div>
-      </div>
-      <div class="score">امتیاز: ${number(score)} / 100</div>
-    </div>
-
-    <div class="progress"><span style="width:${Math.max(0,Math.min(100,score))}%"></span></div>
-
-    <div class="reason">
-      <b class="${statusCls}">${escapeHtml(status)}</b><br>
-      وضعیت بازار: ${escapeHtml(reason)}
-    </div>
-
-    <div class="details">
-      <div class="detail"><small>قیمت فعلی</small><b>${number(s.price)}</b></div>
-      <div class="detail"><small>نقطه ورود</small><b>${ready ? number(entry) : "هنوز تعیین نشده"}</b></div>
-      <div class="detail"><small>حد ضرر</small><b class="red">${ready ? number(sl) : "—"}</b></div>
-      <div class="detail"><small>حد سود ۱</small><b class="green">${ready ? number(tp1) : "—"}</b></div>
-      <div class="detail"><small>حد سود ۲</small><b class="green">${ready ? number(tp2) : "—"}</b></div>
-      <div class="detail"><small>حد سود ۳</small><b class="green">${ready ? number(tp3) : "—"}</b></div>
-    </div>
-  </article>`;
+function statusClass(s){
+if(isReady(s))return "buy";
+if(isBlocked(s))return "block";
+return "wait";
 }
 
 function escapeHtml(value){
-  return String(value ?? "").replace(/[&<>"']/g,c=>({
-    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"
-  }[c]));
+return String(value??"").replace(/[&<>"']/g,c=>({
+"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"
+}[c]));
+}
+
+function signalCard(s){
+const side=normalizeSide(s);
+const ready=isReady(s);
+const score=scoreOf(s);
+const symbol=escapeHtml(s.symbol||"UNKNOWN");
+const status=statusText(s);
+const statusCls=statusClass(s);
+
+const sideBadge=side==="BUY"
+?'<span class="badge buy">BUY 🟢</span>'
+:side==="SELL"
+?'<span class="badge sell">SELL 🔴</span>'
+:'<span class="badge wait">WAIT ⏳</span>';
+
+const special=score>=92
+?'<span class="badge" style="background:#493b18;color:#ffe39a">ویژه ⭐</span>'
+:"";
+
+const entry=s.entry??s.entryPrice;
+const sl=s.stopLoss??s.sl;
+const tp1=s.takeProfit1??s.tp1;
+const tp2=s.takeProfit2??s.tp2;
+const tp3=s.takeProfit3??s.tp3;
+const reason=escapeHtml(s.reason||s.message||s.blockReason||status);
+
+return `
+<article class="signal">
+<div class="signal-head">
+<div>
+<span class="symbol">${symbol}</span>
+<div style="margin-top:7px">${sideBadge} ${special}</div>
+</div>
+<div class="score">امتیاز: ${number(score)} / 100</div>
+</div>
+<div class="progress"><span style="width:${Math.max(0,Math.min(100,score))}%"></span></div>
+<div class="reason">
+<b class="${statusCls}">${escapeHtml(status)}</b><br>
+${reason}
+</div>
+<div class="details">
+<div class="detail"><small>قیمت فعلی</small><b>${number(s.price)}</b></div>
+<div class="detail"><small>نقطه ورود</small><b>${ready?number(entry):"هنوز تعیین نشده"}</b></div>
+<div class="detail"><small>حد ضرر</small><b class="red">${ready?number(sl):"—"}</b></div>
+<div class="detail"><small>حد سود ۱</small><b class="green">${ready?number(tp1):"—"}</b></div>
+<div class="detail"><small>حد سود ۲</small><b class="green">${ready?number(tp2):"—"}</b></div>
+<div class="detail"><small>حد سود ۳</small><b class="green">${ready?number(tp3):"—"}</b></div>
+</div>
+</article>`;
 }
 
 function renderSignals(){
-  let list = [...allSignals];
+let list=[...allSignals];
 
-  if(currentFilter === "ready") list = list.filter(isReady);
-  if(currentFilter === "buy") list = list.filter(s=>normalizeSide(s)==="BUY");
-  if(currentFilter === "sell") list = list.filter(s=>normalizeSide(s)==="SELL");
-  if(currentFilter === "watch") list = list.filter(s=>!isReady(s));
-  if(currentFilter === "special") list = list.filter(s=>scoreOf(s)>=92);
+if(currentFilter==="ready")list=list.filter(isReady);
+if(currentFilter==="buy")list=list.filter(s=>normalizeSide(s)==="BUY");
+if(currentFilter==="sell")list=list.filter(s=>normalizeSide(s)==="SELL");
+if(currentFilter==="watch")list=list.filter(s=>!isReady(s));
+if(currentFilter==="special")list=list.filter(s=>scoreOf(s)>=92);
 
-  list.sort((a,b)=>scoreOf(b)-scoreOf(a));
+list.sort((a,b)=>scoreOf(b)-scoreOf(a));
 
-  if(!list.length){
-    $("signalsList").innerHTML =
-      '<div class="empty">در این بخش فعلاً موردی وجود ندارد.<br>اسکن بعدی به‌صورت خودکار انجام می‌شود.</div>';
-    return;
-  }
-
-  $("signalsList").innerHTML = list.map(signalCard).join("");
+if(!list.length){
+$("signalsList").innerHTML='<div class="empty">در این بخش فعلاً موردی وجود ندارد.<br>اسکن بعدی به‌صورت خودکار انجام می‌شود.</div>';
+return;
+}
+$("signalsList").innerHTML=list.map(signalCard).join("");
 }
 
 function setFilter(filter,button){
-  currentFilter = filter;
-  document.querySelectorAll(".tab").forEach(el=>el.classList.remove("active"));
-  button.classList.add("active");
-  renderSignals();
+currentFilter=filter;
+document.querySelectorAll(".tab").forEach(el=>el.classList.remove("active"));
+button.classList.add("active");
+renderSignals();
 }
 
 async function manualScan(){
-  const btn = $("scanBtn");
-  btn.disabled = true;
-  btn.textContent = "⏳ در حال اسکن...";
-  showMessage("درخواست اسکن جدید ارسال شد...");
-  try{
-    await api("/api/scan",{method:"POST",body:JSON.stringify({})});
-    await new Promise(resolve=>setTimeout(resolve,1500));
-    await refreshAll();
-    showMessage("درخواست اسکن انجام شد؛ اطلاعات بروزرسانی شد.","success");
-  }catch(error){
-    showMessage("خطا در اسکن: " + error.message,"error");
-  }finally{
-    btn.disabled = false;
-    btn.textContent = "🔄 اسکن مجدد";
-  }
+const btn=$("scanBtn");
+btn.disabled=true;
+btn.textContent="⏳ در حال اسکن...";
+showMessage("درخواست اسکن جدید ارسال شد...");
+try{
+await api("/api/scan");
+await new Promise(resolve=>setTimeout(resolve,2500));
+await refreshAll();
+showMessage("درخواست اسکن ارسال شد؛ اطلاعات بروزرسانی شد.","success");
+}catch(error){
+showMessage("خطا در اسکن: "+error.message,"error");
+}finally{
+btn.disabled=false;
+btn.textContent="🔄 اسکن مجدد";
+}
 }
 
-function base64ToUint8Array(base64String){
-  const padding = "=".repeat((4-base64String.length%4)%4);
-  const base64 = (base64String+padding).replace(/-/g,"+").replace(/_/g,"/");
-  const raw = atob(base64);
-  return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));
+function base64ToUint8Array(value){
+const padding="=".repeat((4-value.length%4)%4);
+const base64=(value+padding).replace(/-/g,"+").replace(/_/g,"/");
+const raw=atob(base64);
+return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));
 }
 
 async function enableNotifications(){
-  if(!("serviceWorker" in navigator) || !("PushManager" in window)){
-    showMessage("مرورگر شما از اعلان وب پشتیبانی نمی‌کند.","error");
-    return;
-  }
+if(!("serviceWorker"in navigator)||!("PushManager"in window)){
+showMessage("مرورگر از اعلان وب پشتیبانی نمی‌کند.","error");
+return;
+}
+try{
+const status=await api("/api/status");
+if(!status.pushConfigured){
+showMessage("تنظیمات VAPID در سرور کامل نیست.","error");
+return;
+}
 
-  try{
-    const status = await api("/api/status");
-    if(status.pushConfigured === false){
-      showMessage("اعلان هنوز در سرور پیکربندی نشده است. ابتدا کلیدهای VAPID باید در تنظیمات سرور قرار بگیرند.","error");
-      return;
-    }
+const permission=await Notification.requestPermission();
+if(permission!=="granted"){
+showMessage("اجازه اعلان داده نشد. تنظیمات اعلان مرورگر را بررسی کن.","error");
+return;
+}
 
-    const permission = await Notification.requestPermission();
-    if(permission !== "granted"){
-      showMessage("اجازه ارسال اعلان داده نشد. مجوز اعلان سایت را در تنظیمات مرورگر بررسی کن.","error");
-      return;
-    }
+const registration=await navigator.serviceWorker.register("./sw.js");
+const keyData=await api("/api/vapid-public-key");
+const publicKey=keyData.publicKey||keyData.key||keyData.vapidPublicKey;
+if(!publicKey)throw new Error("کلید عمومی اعلان دریافت نشد.");
 
-    const registration = await navigator.serviceWorker.register("./sw.js");
-    const keyData = await api("/api/push/public-key");
-    const publicKey = keyData.publicKey || keyData.key || keyData.vapidPublicKey;
+let subscription=await registration.pushManager.getSubscription();
+if(!subscription){
+subscription=await registration.pushManager.subscribe({
+userVisibleOnly:true,
+applicationServerKey:base64ToUint8Array(publicKey)
+});
+}
 
-    if(!publicKey) throw new Error("کلید عمومی اعلان از سرور دریافت نشد.");
+await api("/api/subscribe",{
+method:"POST",
+body:JSON.stringify(subscription)
+});
 
-    let subscription = await registration.pushManager.getSubscription();
-
-    if(!subscription){
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly:true,
-        applicationServerKey:base64ToUint8Array(publicKey)
-      });
-    }
-
-    await api("/api/push/subscribe",{
-      method:"POST",
-      body:JSON.stringify(subscription)
-    });
-
-    showMessage("اعلان‌ها با موفقیت فعال شدند.","success");
-  }catch(error){
-    showMessage("فعال‌سازی اعلان ناموفق بود: " + error.message,"error");
-  }
+showMessage("درخواست ثبت اعلان با موفقیت به سرور ارسال شد. وضعیت اشتراک را بررسی می‌کنیم.","success");
+await refreshAll();
+}catch(error){
+showMessage("فعال‌سازی اعلان ناموفق بود: "+error.message,"error");
+}
 }
 
 async function testNotification(){
-  try{
-    if(!("Notification" in window)){
-      showMessage("این مرورگر اعلان را پشتیبانی نمی‌کند.","error");
-      return;
-    }
-
-    if(Notification.permission !== "granted"){
-      showMessage("ابتدا دکمه فعال‌سازی اعلان را بزن.","error");
-      return;
-    }
-
-    const status = await api("/api/status");
-    if(status.pushConfigured === false){
-      showMessage("سرور هنوز کلیدهای VAPID ندارد؛ اعلان آزمایشی سروری قابل ارسال نیست.","error");
-      return;
-    }
-
-    await api("/api/push/test",{
-      method:"POST",
-      body:JSON.stringify({})
-    });
-
-    showMessage("درخواست اعلان آزمایشی به سرور ارسال شد.","success");
-  }catch(error){
-    showMessage("خطا در آزمایش اعلان: " + error.message,"error");
-  }
+try{
+if(!("Notification"in window)){
+showMessage("مرورگر اعلان را پشتیبانی نمی‌کند.","error");
+return;
+}
+if(Notification.permission!=="granted"){
+showMessage("ابتدا اعلان را فعال کن.","error");
+return;
+}
+await api("/api/test-push",{
+method:"POST",
+body:JSON.stringify({})
+});
+showMessage("درخواست اعلان آزمایشی به سرور ارسال شد.","success");
+}catch(error){
+showMessage("خطا در آزمایش اعلان: "+error.message,"error");
+}
 }
 
-if("serviceWorker" in navigator){
-  navigator.serviceWorker.register("./sw.js").catch(()=>{});
+if("serviceWorker"in navigator){
+navigator.serviceWorker.register("./sw.js").catch(()=>{});
 }
 
 refreshAll();
