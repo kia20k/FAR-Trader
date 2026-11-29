@@ -1,8 +1,9 @@
 // ======================================================
-// FAROGH TRADER PRO V9.1 — QUANT INTELLIGENCE
+// FAROGH TRADER PRO V9.2 — QUANT INTELLIGENCE
 // BYBIT USDT LINEAR PERPETUAL | TOP 50 BY 24H TURNOVER
 // 1H TREND | 15M STRUCTURE | 5M CLOSED-CANDLE ENTRY
-// Rule-based analysis; signal-only, no auto trading.
+// IMPROVED SWINGS | BOS | VOLUME | ENTRY | RISK VALIDATION
+// RULE-BASED ANALYSIS — SIGNAL ONLY — NO AUTO TRADING
 // Requires Node.js 18+
 // ======================================================
 
@@ -15,31 +16,45 @@ require("dotenv").config();
 
 const app = express();
 
-const VERSION = "9.1";
+const VERSION = "9.2";
 const PORT = process.env.PORT || 3000;
 const BYBIT = "https://api.bybit.com";
 
 const CONFIG = {
   MAX_SYMBOLS: 50,
-  PINNED_SYMBOLS: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
+
+  PINNED_SYMBOLS: [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "XRPUSDT"
+  ],
+
   SCAN_INTERVAL: 60_000,
 
   MIN_READY_SCORE: 85,
   SPECIAL_SCORE: 92,
 
   KLINE_LIMIT: 150,
+
   MIN_VOLUME_RATIO: 1.20,
 
   ATR_STOP_MULTIPLIER: 1.5,
   TP_R: [1, 2, 3],
 
-  // A signal is rejected if the live market price has moved too far
-  // from the closed 5m entry candle before the scan completes.
   MAX_ENTRY_DISTANCE_ATR: 0.35,
 
-  // Structure breakout must clear the swing by this ATR fraction.
   BOS_BUFFER_ATR: 0.05,
   MAX_BOS_EXTENSION_ATR: 1.0,
+
+  MAX_ENTRY_EXTENSION_ATR: 1.2,
+
+  SWING_LEFT: 2,
+  SWING_RIGHT: 2,
+  MAX_SWING_AGE: 40,
+
+  MIN_STRUCTURE_DISTANCE_ATR: 0.10,
+  MAX_STRUCTURE_DISTANCE_ATR: 8,
 
   REQUEST_TIMEOUT: 12_000,
   RETRIES: 2,
@@ -47,15 +62,19 @@ const CONFIG = {
   REQUEST_SPACING_MS: 120,
 
   INSTRUMENT_CACHE_MS: 30 * 60 * 1000,
+
   ALERT_CACHE_LIMIT: 3000,
 
   MIN_24H_TURNOVER: 1_000_000,
+
   MAX_ATR_PERCENT: 8,
   MIN_ATR_PERCENT: 0.10
 };
 
-// Known tokenized equities, commodities and index bases.
-// The linear category alone does not guarantee that a contract is crypto.
+// ======================================================
+// BLOCKED NON-CRYPTO BASE ASSETS
+// ======================================================
+
 const BLOCKED_BASES = new Set([
   "NVDA","TSLA","AAPL","AMZN","GOOGL","GOOG","MSFT","META",
   "COIN","MSTR","AMD","INTC","NFLX","QQQ","SPY","SOXL","SOXS",
@@ -78,8 +97,12 @@ function loadJson(file, fallback) {
   try {
     if (!fs.existsSync(file)) return fallback;
 
-    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+    const value = JSON.parse(
+      fs.readFileSync(file, "utf8")
+    );
+
     return value ?? fallback;
+
   } catch (e) {
     console.error("JSON LOAD ERROR:", e.message);
     return fallback;
@@ -96,6 +119,7 @@ function saveJson(file, value) {
     );
 
     fs.renameSync(temp, file);
+
   } catch (e) {
     console.error("JSON SAVE ERROR:", e.message);
   }
@@ -104,11 +128,21 @@ function saveJson(file, value) {
 let subscriptions = loadJson(SUB_FILE, []);
 let sentAlerts = loadJson(ALERT_FILE, []);
 
-if (!Array.isArray(subscriptions)) subscriptions = [];
-if (!Array.isArray(sentAlerts)) sentAlerts = [];
+if (!Array.isArray(subscriptions)) {
+  subscriptions = [];
+}
+
+if (!Array.isArray(sentAlerts)) {
+  sentAlerts = [];
+}
+
+// ======================================================
+// PUSH CONFIGURATION
+// ======================================================
 
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
+
 const VAPID_EMAIL =
   process.env.VAPID_EMAIL || "mailto:admin@example.com";
 
@@ -123,6 +157,7 @@ if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
     );
 
     pushConfigured = true;
+
   } catch (e) {
     console.error("VAPID ERROR:", e.message);
   }
@@ -133,11 +168,14 @@ if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
 // ======================================================
 
 let scanning = false;
+
 let lastScan = null;
 let lastError = null;
+
 let scanCount = 0;
 let scanDurationMs = 0;
 let scanErrors = 0;
+
 let selectedSymbolCount = 0;
 
 let instrumentCache = null;
@@ -172,11 +210,30 @@ const intervalMs = interval =>
   Number(interval) * 60_000;
 
 function isFinitePositive(value) {
-  return Number.isFinite(Number(value)) && Number(value) > 0;
+  return (
+    Number.isFinite(Number(value)) &&
+    Number(value) > 0
+  );
+}
+
+function median(values) {
+  if (!values.length) return 0;
+
+  const sorted = [...values].sort((a, b) => a - b);
+
+  const middle = Math.floor(sorted.length / 2);
+
+  if (sorted.length % 2) {
+    return sorted[middle];
+  }
+
+  return (
+    sorted[middle - 1] + sorted[middle]
+  ) / 2;
 }
 
 // ======================================================
-// BYBIT REQUEST QUEUE / THROTTLE
+// BYBIT REQUEST QUEUE
 // ======================================================
 
 let bybitRequestQueue = Promise.resolve();
@@ -204,11 +261,13 @@ async function waitForBybitSlot() {
   }
 
   lastBybitRequestAt = Date.now();
+
   release();
 }
 
 async function requestJson(endpoint, params = {}) {
   const query = new URLSearchParams(params).toString();
+
   const url = `${BYBIT}${endpoint}?${query}`;
 
   let lastError;
@@ -218,13 +277,10 @@ async function requestJson(endpoint, params = {}) {
     attempt <= CONFIG.RETRIES;
     attempt++
   ) {
-    let controller;
-
     try {
-      // Wait first, then start the request timeout.
       await waitForBybitSlot();
 
-      controller = new AbortController();
+      const controller = new AbortController();
 
       const timeout = setTimeout(
         () => controller.abort(),
@@ -241,14 +297,18 @@ async function requestJson(endpoint, params = {}) {
             "User-Agent": `FAROGH-Trader/${VERSION}`
           }
         });
+
       } finally {
         clearTimeout(timeout);
       }
 
       if (!response.ok) {
-        const error = new Error(`HTTP ${response.status}`);
+        const error = new Error(
+          `HTTP ${response.status}`
+        );
 
         error.rateLimit = response.status === 429;
+
         error.retryable =
           response.status === 429 ||
           response.status >= 500;
@@ -326,6 +386,7 @@ async function getValidSymbols() {
   }
 
   const valid = new Map();
+
   let cursor = "";
 
   for (let page = 0; page < 10; page++) {
@@ -344,7 +405,9 @@ async function getValidSymbols() {
     );
 
     for (const item of result.list || []) {
-      const base = String(item.baseCoin || "").toUpperCase();
+      const base = String(
+        item.baseCoin || ""
+      ).toUpperCase();
 
       if (
         item.status !== "Trading" ||
@@ -367,9 +430,10 @@ async function getValidSymbols() {
     if (!cursor) break;
   }
 
-  // Cache only after a successful complete fetch.
   if (valid.size === 0) {
-    throw new Error("NO_VALID_LINEAR_PERPETUAL_SYMBOLS");
+    throw new Error(
+      "NO_VALID_LINEAR_PERPETUAL_SYMBOLS"
+    );
   }
 
   instrumentCache = valid;
@@ -379,8 +443,7 @@ async function getValidSymbols() {
 }
 
 // ======================================================
-// TOP 50 BY 24H TURNOVER
-// Pinned major symbols are retained when valid and liquid.
+// TOP 50 SYMBOLS BY TURNOVER
 // ======================================================
 
 async function getTopSymbols() {
@@ -416,7 +479,6 @@ async function getTopSymbols() {
   const selected = [];
   const selectedSet = new Set();
 
-  // Keep BTC, ETH, SOL and XRP in the scan when eligible.
   for (const symbol of CONFIG.PINNED_SYMBOLS) {
     const item = bySymbol.get(symbol);
 
@@ -426,10 +488,14 @@ async function getTopSymbols() {
     }
   }
 
-  // Fill the remaining slots by 24h turnover ranking.
   for (const item of eligible) {
-    if (selected.length >= CONFIG.MAX_SYMBOLS) break;
-    if (selectedSet.has(item.symbol)) continue;
+    if (selected.length >= CONFIG.MAX_SYMBOLS) {
+      break;
+    }
+
+    if (selectedSet.has(item.symbol)) {
+      continue;
+    }
 
     selected.push({
       ...item,
@@ -500,7 +566,10 @@ function EMA(values, period) {
 
   const k = 2 / (period + 1);
 
-  let current = avg(values.slice(0, period));
+  let current = avg(
+    values.slice(0, period)
+  );
+
   const out = [current];
 
   for (let i = period; i < values.length; i++) {
@@ -516,7 +585,6 @@ function EMA(values, period) {
 
 // ======================================================
 // RSI WILDER
-// Flat market returns 50, not 100.
 // ======================================================
 
 function RSI(values, period = 14) {
@@ -590,7 +658,9 @@ function ATR(candles, period = 14) {
     ));
   }
 
-  let value = avg(ranges.slice(0, period));
+  let value = avg(
+    ranges.slice(0, period)
+  );
 
   for (let i = period; i < ranges.length; i++) {
     value =
@@ -603,18 +673,20 @@ function ATR(candles, period = 14) {
 }
 
 // ======================================================
-// VOLUME RATIO
+// ROBUST VOLUME RATIO
+// Uses median of previous 20 candles.
 // ======================================================
 
 function volumeRatio(candles) {
   if (candles.length < 22) return 0;
 
-  const current = candles[candles.length - 1];
+  const current = candles.at(-1);
 
-  const baseline = avg(
+  const baseline = median(
     candles
       .slice(-21, -1)
       .map(c => c.volume)
+      .filter(v => v > 0)
   );
 
   return baseline > 0
@@ -637,13 +709,23 @@ function candleQuality(c, side) {
   const closePos =
     (c.close - c.low) / range;
 
-  return side === "BUY"
-    ? c.close > c.open &&
+  if (side === "BUY") {
+    return (
+      c.close > c.open &&
       bodyRatio >= 0.50 &&
       closePos >= 0.72
-    : c.close < c.open &&
+    );
+  }
+
+  if (side === "SELL") {
+    return (
+      c.close < c.open &&
       bodyRatio >= 0.50 &&
-      closePos <= 0.28;
+      closePos <= 0.28
+    );
+  }
+
+  return false;
 }
 
 // ======================================================
@@ -666,7 +748,8 @@ function analyzeTrend(candles) {
       score: 0,
       ema20: 0,
       ema50: 0,
-      slope: 0
+      slope: 0,
+      separation: 0
     };
   }
 
@@ -677,6 +760,11 @@ function analyzeTrend(candles) {
     e20s.at(-1) / e20s.at(-5) - 1;
 
   const price = closes.at(-1);
+
+  const separation =
+    ema50 > 0
+      ? Math.abs(ema20 - ema50) / ema50
+      : 0;
 
   const bullish =
     price > ema20 &&
@@ -705,17 +793,19 @@ function analyzeTrend(candles) {
   return {
     side,
 
-    bias: bullish || partialBull
-      ? "BULLISH"
-      : bearish || partialBear
-        ? "BEARISH"
-        : "NEUTRAL",
+    bias:
+      bullish || partialBull
+        ? "BULLISH"
+        : bearish || partialBear
+          ? "BEARISH"
+          : "NEUTRAL",
 
     score: side === "WAIT" ? 0 : 25,
 
     ema20,
     ema50,
-    slope
+    slope,
+    separation
   };
 }
 
@@ -725,8 +815,8 @@ function analyzeTrend(candles) {
 
 function findSwings(
   candles,
-  left = 2,
-  right = 2
+  left = CONFIG.SWING_LEFT,
+  right = CONFIG.SWING_RIGHT
 ) {
   const highs = [];
   const lows = [];
@@ -782,14 +872,66 @@ function findSwings(
 }
 
 // ======================================================
-// 15M MARKET STRUCTURE + QUALITY BOS
+// VALIDATE SWING FRESHNESS
 // ======================================================
 
-function analyzeStructure(
-  candles,
-  side,
-  price
+function freshSwings(swings, candles) {
+  const lastIndex = candles.length - 1;
+
+  return swings.filter(x =>
+    lastIndex - x.index <= CONFIG.MAX_SWING_AGE
+  );
+}
+
+// ======================================================
+// SELECT NEAREST VALID STRUCTURE LEVELS
+// ======================================================
+
+function selectStructureLevels(
+  highs,
+  lows,
+  price,
+  atr
 ) {
+  const minDistance =
+    atr * CONFIG.MIN_STRUCTURE_DISTANCE_ATR;
+
+  const maxDistance =
+    atr * CONFIG.MAX_STRUCTURE_DISTANCE_ATR;
+
+  const supports = lows
+    .filter(x => {
+      const distance = price - x.price;
+
+      return (
+        distance >= minDistance &&
+        distance <= maxDistance
+      );
+    })
+    .sort((a, b) => b.price - a.price);
+
+  const resistances = highs
+    .filter(x => {
+      const distance = x.price - price;
+
+      return (
+        distance >= minDistance &&
+        distance <= maxDistance
+      );
+    })
+    .sort((a, b) => a.price - b.price);
+
+  return {
+    support: supports[0] || null,
+    resistance: resistances[0] || null
+  };
+}
+
+// ======================================================
+// 15M STRUCTURE + IMPROVED BOS
+// ======================================================
+
+function analyzeStructure(candles, side) {
   if (candles.length < 30) {
     return {
       confirmed: false,
@@ -801,9 +943,24 @@ function analyzeStructure(
     };
   }
 
-  // All candles supplied here are already closed.
   const current = candles.at(-1);
+
   const history = candles.slice(0, -1);
+
+  const price = current.close;
+
+  const atr = ATR(candles, 14);
+
+  if (!atr || !isFinitePositive(price)) {
+    return {
+      confirmed: false,
+      score: 0,
+      support: 0,
+      resistance: 0,
+      bos: false,
+      reason: "INVALID_STRUCTURE_ATR"
+    };
+  }
 
   const ema =
     EMA(
@@ -811,93 +968,136 @@ function analyzeStructure(
       20
     ).at(-1) || 0;
 
-  const atr = ATR(candles, 14);
-  const swings = findSwings(history);
+  const rawSwings = findSwings(history);
 
-  const supports = swings.lows
-    .filter(x => x.price < price)
-    .sort((a, b) => b.price - a.price);
+  const highs = freshSwings(
+    rawSwings.highs,
+    history
+  );
 
-  const resistances = swings.highs
-    .filter(x => x.price > price)
-    .sort((a, b) => a.price - b.price);
+  const lows = freshSwings(
+    rawSwings.lows,
+    history
+  );
 
-  const latestHigh = swings.highs.at(-1);
-  const latestLow = swings.lows.at(-1);
+  const levels = selectStructureLevels(
+    highs,
+    lows,
+    price,
+    atr
+  );
 
   let bos = false;
   let breakoutDistance = 0;
   let quality = false;
 
-  if (
-    side === "BUY" &&
-    latestHigh &&
-    atr > 0
-  ) {
-    breakoutDistance =
-      current.close - latestHigh.price;
+  let brokenLevel = 0;
 
-    quality =
-      current.close > current.open &&
-      current.close > ema &&
-      candleQuality(current, "BUY");
+  if (side === "BUY") {
+    const candidates = highs
+      .filter(x =>
+        x.index >=
+          history.length - CONFIG.MAX_SWING_AGE
+      )
+      .filter(x =>
+        current.close > x.price
+      )
+      .sort((a, b) => b.index - a.index);
 
-    bos =
-      breakoutDistance >=
-        atr * CONFIG.BOS_BUFFER_ATR &&
-      breakoutDistance <=
-        atr * CONFIG.MAX_BOS_EXTENSION_ATR &&
-      quality;
+    const latestHigh = candidates[0];
 
-  } else if (
-    side === "SELL" &&
-    latestLow &&
-    atr > 0
-  ) {
-    breakoutDistance =
-      latestLow.price - current.close;
+    if (latestHigh) {
+      brokenLevel = latestHigh.price;
 
-    quality =
-      current.close < current.open &&
-      current.close < ema &&
-      candleQuality(current, "SELL");
+      breakoutDistance =
+        current.close - latestHigh.price;
 
-    bos =
-      breakoutDistance >=
-        atr * CONFIG.BOS_BUFFER_ATR &&
-      breakoutDistance <=
-        atr * CONFIG.MAX_BOS_EXTENSION_ATR &&
-      quality;
+      quality =
+        current.close > current.open &&
+        current.close > ema &&
+        candleQuality(current, "BUY");
+
+      bos =
+        breakoutDistance >=
+          atr * CONFIG.BOS_BUFFER_ATR &&
+        breakoutDistance <=
+          atr * CONFIG.MAX_BOS_EXTENSION_ATR &&
+        quality;
+    }
+
+  } else if (side === "SELL") {
+    const candidates = lows
+      .filter(x =>
+        x.index >=
+          history.length - CONFIG.MAX_SWING_AGE
+      )
+      .filter(x =>
+        current.close < x.price
+      )
+      .sort((a, b) => b.index - a.index);
+
+    const latestLow = candidates[0];
+
+    if (latestLow) {
+      brokenLevel = latestLow.price;
+
+      breakoutDistance =
+        latestLow.price - current.close;
+
+      quality =
+        current.close < current.open &&
+        current.close < ema &&
+        candleQuality(current, "SELL");
+
+      bos =
+        breakoutDistance >=
+          atr * CONFIG.BOS_BUFFER_ATR &&
+        breakoutDistance <=
+          atr * CONFIG.MAX_BOS_EXTENSION_ATR &&
+        quality;
+    }
   }
 
   return {
     confirmed: bos,
     score: bos ? 20 : 0,
+
     bos,
 
-    support: supports[0]?.price || 0,
-    resistance: resistances[0]?.price || 0,
+    support:
+      levels.support?.price || 0,
+
+    resistance:
+      levels.resistance?.price || 0,
 
     ema20: ema,
     atr15m: atr,
 
     lastSwingHigh:
-      latestHigh?.price || 0,
+      highs.at(-1)?.price || 0,
 
     lastSwingLow:
-      latestLow?.price || 0,
+      lows.at(-1)?.price || 0,
+
+    brokenLevel,
 
     breakoutDistance,
-    quality
+
+    quality,
+
+    swingHighCount: highs.length,
+    swingLowCount: lows.length
   };
 }
 
 // ======================================================
-// 5M ENTRY + BREAKOUT / EXTENSION FILTER
+// 5M ENTRY
+// CLOSED CANDLE BREAKOUT
 // ======================================================
 
 function analyzeEntry(candles, side) {
   const last = candles.at(-1);
+
   const candleTime = last?.time || 0;
 
   if (
@@ -924,14 +1124,24 @@ function analyzeEntry(candles, side) {
     ...previous.map(c => c.low)
   );
 
+  const atr = ATR(candles, 14);
+
+  if (!atr) {
+    return {
+      confirmed: false,
+      score: 0,
+      candleTime,
+      entry: 0,
+      extensionOK: false
+    };
+  }
+
   const breakout =
     side === "BUY"
       ? last.close > prevHigh &&
         candleQuality(last, "BUY")
       : last.close < prevLow &&
         candleQuality(last, "SELL");
-
-  const atr = ATR(candles, 14);
 
   const breakoutLevel =
     side === "BUY"
@@ -942,8 +1152,8 @@ function analyzeEntry(candles, side) {
     Math.abs(last.close - breakoutLevel);
 
   const extensionOK =
-    atr > 0 &&
-    extension <= atr * 1.2;
+    extension <=
+      atr * CONFIG.MAX_ENTRY_EXTENSION_ATR;
 
   const confirmed =
     breakout &&
@@ -951,17 +1161,24 @@ function analyzeEntry(candles, side) {
 
   return {
     confirmed,
+
     score: confirmed ? 20 : 0,
 
     candleTime,
-    entry: last.close,
+
+    entry: confirmed
+      ? last.close
+      : 0,
 
     previousHigh: prevHigh,
     previousLow: prevLow,
 
     breakoutLevel,
+
     extension,
+
     atr5m: atr,
+
     extensionOK
   };
 }
@@ -987,7 +1204,7 @@ function rsiScore(rsi, side) {
 }
 
 // ======================================================
-// TICK-SIZE PRICE ROUNDING
+// TICK SIZE ROUNDING
 // ======================================================
 
 function priceDecimals(tick) {
@@ -1002,7 +1219,11 @@ function priceDecimals(tick) {
     : 0;
 }
 
-function roundPrice(price, tick, mode = "nearest") {
+function roundPrice(
+  price,
+  tick,
+  mode = "nearest"
+) {
   const step = num(tick);
 
   if (
@@ -1013,12 +1234,19 @@ function roundPrice(price, tick, mode = "nearest") {
   }
 
   const units = price / step;
+
   let roundedUnits;
 
   if (mode === "floor") {
-    roundedUnits = Math.floor(units + 1e-10);
+    roundedUnits = Math.floor(
+      units + 1e-10
+    );
+
   } else if (mode === "ceil") {
-    roundedUnits = Math.ceil(units - 1e-10);
+    roundedUnits = Math.ceil(
+      units - 1e-10
+    );
+
   } else {
     roundedUnits = Math.round(units);
   }
@@ -1032,9 +1260,7 @@ function roundPrice(price, tick, mode = "nearest") {
 
 // ======================================================
 // SCORE ENGINE
-// Maximum: 100
-// Trend 25 + Structure 20 + Entry 20
-// + Volume 15 + RSI 10 + Volatility 10
+// MAXIMUM 100
 // ======================================================
 
 function calculateScore(
@@ -1051,9 +1277,7 @@ function calculateScore(
     structure.score +
     entry.score;
 
-  if (
-    volume >= CONFIG.MIN_VOLUME_RATIO
-  ) {
+  if (volume >= CONFIG.MIN_VOLUME_RATIO) {
     score += 15;
   }
 
@@ -1074,7 +1298,7 @@ function calculateScore(
 }
 
 // ======================================================
-// EMPTY / WAIT SIGNAL
+// EMPTY SIGNAL
 // ======================================================
 
 function emptySignal(
@@ -1090,6 +1314,7 @@ function emptySignal(
     signal: "WAIT",
 
     candidateSide: "WAIT",
+
     trend: "WAIT",
     trendBias: "NEUTRAL",
 
@@ -1097,12 +1322,14 @@ function emptySignal(
     reason,
 
     score: 0,
+
     ready: false,
     special: false,
 
     price: num(item.lastPrice),
 
     entry: 0,
+
     stopLoss: 0,
     sl: 0,
 
@@ -1113,12 +1340,14 @@ function emptySignal(
     rsi: 0,
     atr: 0,
     atrPercent: 0,
+
     volumeRatio: 0,
 
     trendScore: 0,
 
     structureConfirmed: false,
     entryConfirmed: false,
+
     bos: false,
 
     support: 0,
@@ -1131,6 +1360,116 @@ function emptySignal(
     updatedAt: new Date().toISOString(),
 
     ...extra
+  };
+}
+
+// ======================================================
+// RISK LEVEL GENERATION
+// ======================================================
+
+function buildRiskLevels(
+  side,
+  entry,
+  atr,
+  tick
+) {
+  if (
+    !isFinitePositive(entry) ||
+    !isFinitePositive(atr) ||
+    !isFinitePositive(tick)
+  ) {
+    return null;
+  }
+
+  const risk =
+    atr * CONFIG.ATR_STOP_MULTIPLIER;
+
+  let stopLoss;
+  let tp1;
+  let tp2;
+  let tp3;
+
+  if (side === "BUY") {
+    stopLoss = roundPrice(
+      entry - risk,
+      tick,
+      "floor"
+    );
+
+    tp1 = roundPrice(
+      entry + risk * CONFIG.TP_R[0],
+      tick,
+      "ceil"
+    );
+
+    tp2 = roundPrice(
+      entry + risk * CONFIG.TP_R[1],
+      tick,
+      "ceil"
+    );
+
+    tp3 = roundPrice(
+      entry + risk * CONFIG.TP_R[2],
+      tick,
+      "ceil"
+    );
+
+    if (!(
+      stopLoss > 0 &&
+      stopLoss < entry &&
+      entry < tp1 &&
+      tp1 < tp2 &&
+      tp2 < tp3
+    )) {
+      return null;
+    }
+
+  } else if (side === "SELL") {
+    stopLoss = roundPrice(
+      entry + risk,
+      tick,
+      "ceil"
+    );
+
+    tp1 = roundPrice(
+      entry - risk * CONFIG.TP_R[0],
+      tick,
+      "floor"
+    );
+
+    tp2 = roundPrice(
+      entry - risk * CONFIG.TP_R[1],
+      tick,
+      "floor"
+    );
+
+    tp3 = roundPrice(
+      entry - risk * CONFIG.TP_R[2],
+      tick,
+      "floor"
+    );
+
+    if (!(
+      stopLoss > entry &&
+      entry > tp1 &&
+      tp1 > tp2 &&
+      tp2 > tp3 &&
+      tp3 > 0
+    )) {
+      return null;
+    }
+
+  } else {
+    return null;
+  }
+
+  return {
+    entry,
+    stopLoss,
+    tp1,
+    tp2,
+    tp3,
+    risk
   };
 }
 
@@ -1168,14 +1507,16 @@ async function analyzeSymbol(item) {
     }
 
     const closedPrice = m5.at(-1).close;
-    const livePrice = num(item.lastPrice) || closedPrice;
+
+    const livePrice =
+      num(item.lastPrice) || closedPrice;
 
     const trend = analyzeTrend(h1);
 
+    // Structure uses the 15m candles and their own close.
     const structure = analyzeStructure(
       m15,
-      trend.side,
-      closedPrice
+      trend.side
     );
 
     const entrySignal = analyzeEntry(
@@ -1186,7 +1527,9 @@ async function analyzeSymbol(item) {
     const closes = m5.map(c => c.close);
 
     const rsi = RSI(closes, 14);
+
     const atr = ATR(m5, 14);
+
     const volume = volumeRatio(m5);
 
     const atrPct =
@@ -1204,176 +1547,132 @@ async function analyzeSymbol(item) {
       trend.side
     );
 
-    // Reject stale/late entries using the current ticker price.
+    // Entry distance is meaningful only after confirmation.
     const entryDistance =
+      entrySignal.confirmed &&
       atr > 0
         ? Math.abs(
             livePrice - entrySignal.entry
           ) / atr
-        : Infinity;
+        : null;
 
     const entryFresh =
       entrySignal.confirmed &&
+      entryDistance !== null &&
       entryDistance <=
         CONFIG.MAX_ENTRY_DISTANCE_ATR;
+
+    const volatilityOK =
+      atrPct >= CONFIG.MIN_ATR_PERCENT &&
+      atrPct <= CONFIG.MAX_ATR_PERCENT;
+
+    const volumeOK =
+      volume >= CONFIG.MIN_VOLUME_RATIO;
 
     const ready =
       trend.side !== "WAIT" &&
       structure.confirmed &&
       entrySignal.confirmed &&
       entryFresh &&
-      volume >= CONFIG.MIN_VOLUME_RATIO &&
-      score >= CONFIG.MIN_READY_SCORE &&
-      atr > 0 &&
-      atrPct >= CONFIG.MIN_ATR_PERCENT &&
-      atrPct <= CONFIG.MAX_ATR_PERCENT;
-
-    const tick =
-      item.instrument.priceFilter.tickSize;
+      volumeOK &&
+      volatilityOK &&
+      score >= CONFIG.MIN_READY_SCORE;
 
     let entry = 0;
     let stopLoss = 0;
+
     let tp1 = 0;
     let tp2 = 0;
     let tp3 = 0;
 
     if (ready) {
+      const tick =
+        num(item.instrument?.priceFilter?.tickSize);
+
       entry = roundPrice(
         entrySignal.entry,
         tick,
         "nearest"
       );
 
-      const risk =
-        atr * CONFIG.ATR_STOP_MULTIPLIER;
+      const riskLevels = buildRiskLevels(
+        trend.side,
+        entry,
+        atr,
+        tick
+      );
 
-      if (trend.side === "BUY") {
-        // BUY: SL rounds down; targets round up.
-        stopLoss = roundPrice(
-          entry - risk,
-          tick,
-          "floor"
+      if (!riskLevels) {
+        return emptySignal(
+          item,
+          "WAIT_RISK",
+          "اعتبارسنجی حد ضرر و اهداف نامعتبر بود",
+          {
+            score,
+            candidateSide: trend.side,
+            trend: trend.side,
+            trendBias: trend.bias
+          }
         );
-
-        tp1 = roundPrice(
-          entry + risk * CONFIG.TP_R[0],
-          tick,
-          "ceil"
-        );
-
-        tp2 = roundPrice(
-          entry + risk * CONFIG.TP_R[1],
-          tick,
-          "ceil"
-        );
-
-        tp3 = roundPrice(
-          entry + risk * CONFIG.TP_R[2],
-          tick,
-          "ceil"
-        );
-
-        if (!(
-          stopLoss < entry &&
-          entry < tp1 &&
-          tp1 < tp2 &&
-          tp2 < tp3
-        )) {
-          return emptySignal(
-            item,
-            "WAIT_RISK",
-            "اعتبارسنجی حد ضرر و اهداف نامعتبر بود"
-          );
-        }
-
-      } else {
-        // SELL: SL rounds up; targets round down.
-        stopLoss = roundPrice(
-          entry + risk,
-          tick,
-          "ceil"
-        );
-
-        tp1 = roundPrice(
-          entry - risk * CONFIG.TP_R[0],
-          tick,
-          "floor"
-        );
-
-        tp2 = roundPrice(
-          entry - risk * CONFIG.TP_R[1],
-          tick,
-          "floor"
-        );
-
-        tp3 = roundPrice(
-          entry - risk * CONFIG.TP_R[2],
-          tick,
-          "floor"
-        );
-
-        if (!(
-          stopLoss > entry &&
-          entry > tp1 &&
-          tp1 > tp2 &&
-          tp2 > tp3 &&
-          tp3 > 0
-        )) {
-          return emptySignal(
-            item,
-            "WAIT_RISK",
-            "اعتبارسنجی حد ضرر و اهداف نامعتبر بود"
-          );
-        }
       }
+
+      stopLoss = riskLevels.stopLoss;
+
+      tp1 = riskLevels.tp1;
+      tp2 = riskLevels.tp2;
+      tp3 = riskLevels.tp3;
     }
 
     let status = "WAIT_SCORE";
+
     let reason =
       "امتیاز همگرایی به حداقل لازم نرسیده است";
 
     if (trend.side === "WAIT") {
       status = "WAIT_TREND";
+
       reason =
         "روند یک‌ساعته هم‌جهت و شفاف نیست";
 
     } else if (!structure.confirmed) {
       status = "WAIT_STRUCTURE";
+
       reason =
         "در انتظار شکست معتبر ساختار ۱۵ دقیقه";
 
     } else if (!entrySignal.confirmed) {
       status = "WAIT_ENTRY";
+
       reason =
         "در انتظار شکست تأییدشده ۵ دقیقه";
 
     } else if (!entryFresh) {
       status = "WAIT_LATE";
+
       reason =
         "قیمت از محدوده مناسب ورود فاصله گرفته است";
 
-    } else if (
-      volume < CONFIG.MIN_VOLUME_RATIO
-    ) {
+    } else if (!volumeOK) {
       status = "WAIT_VOLUME";
+
       reason =
         "حجم معاملات نسبت به میانگین کافی نیست";
 
-    } else if (
-      atrPct < CONFIG.MIN_ATR_PERCENT ||
-      atrPct > CONFIG.MAX_ATR_PERCENT
-    ) {
+    } else if (!volatilityOK) {
       status = "WAIT_VOLATILITY";
+
       reason =
         "نوسان بازار خارج از محدوده فیلتر است";
 
     } else if (score < CONFIG.MIN_READY_SCORE) {
       status = "WAIT_SCORE";
+
       reason =
         "امتیاز همگرایی به حداقل لازم نرسیده است";
 
     } else if (ready) {
       status = "READY";
+
       reason =
         "تمام فیلترهای ورود تأیید شده‌اند";
     }
@@ -1382,6 +1681,7 @@ async function analyzeSymbol(item) {
       symbol,
 
       side: ready ? trend.side : "WAIT",
+
       signal: ready ? trend.side : "WAIT",
 
       candidateSide: trend.side,
@@ -1397,9 +1697,11 @@ async function analyzeSymbol(item) {
         score >= CONFIG.SPECIAL_SCORE,
 
       price: livePrice,
+
       closedPrice,
 
       entry,
+
       stopLoss,
       sl: stopLoss,
 
@@ -1416,14 +1718,16 @@ async function analyzeSymbol(item) {
       volumeRatio: round(volume, 2),
 
       entryDistanceAtr:
-        Number.isFinite(entryDistance)
-          ? round(entryDistance, 3)
-          : null,
+        entryDistance === null
+          ? null
+          : round(entryDistance, 3),
 
       entryFresh,
 
       trend: trend.side,
+
       trendBias: trend.bias,
+
       trendScore: trend.score,
 
       trendSlope: round(
@@ -1431,7 +1735,13 @@ async function analyzeSymbol(item) {
         4
       ),
 
+      trendSeparation: round(
+        trend.separation * 100,
+        4
+      ),
+
       ema20_1h: trend.ema20,
+
       ema50_1h: trend.ema50,
 
       structureConfirmed:
@@ -1443,6 +1753,7 @@ async function analyzeSymbol(item) {
       bos: structure.bos,
 
       support: structure.support,
+
       resistance: structure.resistance,
 
       lastSwingHigh:
@@ -1450,6 +1761,15 @@ async function analyzeSymbol(item) {
 
       lastSwingLow:
         structure.lastSwingLow,
+
+      brokenLevel:
+        structure.brokenLevel,
+
+      structureBreakoutDistance:
+        structure.breakoutDistance,
+
+      structureQuality:
+        structure.quality,
 
       candleTime:
         entrySignal.candleTime,
@@ -1478,7 +1798,9 @@ async function analyzeSymbol(item) {
       item,
       "WAIT_ERROR",
       "خطا در دریافت یا تحلیل داده",
-      { detail: e.message }
+      {
+        detail: e.message
+      }
     );
   }
 }
@@ -1493,6 +1815,7 @@ async function mapLimit(
   worker
 ) {
   const results = new Array(items.length);
+
   let index = 0;
 
   async function runner() {
@@ -1503,6 +1826,7 @@ async function mapLimit(
 
       try {
         results[i] = await worker(items[i]);
+
       } catch (e) {
         scanErrors++;
 
@@ -1570,6 +1894,7 @@ async function sendPush(signal) {
   });
 
   const remaining = [];
+
   let sent = 0;
 
   for (const sub of subscriptions) {
@@ -1580,6 +1905,7 @@ async function sendPush(signal) {
       );
 
       sent++;
+
       remaining.push(sub);
 
     } catch (e) {
@@ -1598,6 +1924,7 @@ async function sendPush(signal) {
   }
 
   subscriptions = remaining;
+
   saveJson(SUB_FILE, subscriptions);
 
   if (sent > 0) {
@@ -1626,6 +1953,7 @@ async function runScan() {
   scanning = true;
 
   const started = Date.now();
+
   scanErrors = 0;
 
   try {
@@ -1667,7 +1995,10 @@ async function runScan() {
     lastScan = new Date().toISOString();
 
     scanCount++;
-    scanDurationMs = Date.now() - started;
+
+    scanDurationMs =
+      Date.now() - started;
+
     lastError = null;
 
     console.log(
@@ -1723,15 +2054,21 @@ function getStatus() {
     online: true,
 
     name: "FAROGH Trader PRO",
+
     version: VERSION,
 
     scanning,
+
     lastScan,
+
     error: lastError,
+
     scanErrors,
 
     signalCount: signals.length,
+
     tradableSignals: ready.length,
+
     watchSignals:
       signals.length - ready.length,
 
@@ -1745,17 +2082,21 @@ function getStatus() {
     ).length,
 
     symbols: selectedSymbolCount,
+
     maxSymbols: CONFIG.MAX_SYMBOLS,
 
     scanCount,
+
     scanDurationMs,
 
     pushConfigured,
+
     subscriptions: subscriptions.length,
 
     interval: CONFIG.SCAN_INTERVAL,
 
     minScore: CONFIG.MIN_READY_SCORE,
+
     specialScore: CONFIG.SPECIAL_SCORE,
 
     maxEntryDistanceAtr:
@@ -1763,7 +2104,8 @@ function getStatus() {
 
     statusCounts: counts,
 
-    engine: "RULE_BASED_QUANT_V9_1",
+    engine: "RULE_BASED_QUANT_V9_2",
+
     autoTrading: false
   };
 }
@@ -1775,10 +2117,14 @@ function getStatus() {
 app.get("/", (req, res) => {
   res.json({
     name: "FAROGH Trader PRO",
+
     version: VERSION,
+
     online: true,
+
     message:
       "Bybit USDT Perpetual Futures Scanner",
+
     autoTrading: false
   });
 });
@@ -1790,10 +2136,15 @@ app.get("/api/status", (req, res) => {
 app.get("/api/signals", (req, res) => {
   res.json({
     success: true,
+
     name: "FAROGH Trader PRO",
+
     version: VERSION,
+
     updatedAt: lastScan,
+
     count: signals.length,
+
     signals
   });
 });
@@ -1805,8 +2156,11 @@ app.get("/api/ready", (req, res) => {
 
   res.json({
     success: true,
+
     version: VERSION,
+
     count: ready.length,
+
     signals: ready
   });
 });
@@ -1814,6 +2168,7 @@ app.get("/api/ready", (req, res) => {
 app.get("/api/vapid-public-key", (req, res) => {
   res.json({
     success: Boolean(VAPID_PUBLIC_KEY),
+
     publicKey: VAPID_PUBLIC_KEY || null
   });
 });
@@ -1832,6 +2187,7 @@ app.post("/api/subscribe", (req, res) => {
   ) {
     return res.status(400).json({
       success: false,
+
       error: "INVALID_SUBSCRIPTION"
     });
   }
@@ -1842,6 +2198,7 @@ app.post("/api/subscribe", (req, res) => {
 
   if (i >= 0) {
     subscriptions[i] = sub;
+
   } else {
     subscriptions.push(sub);
   }
@@ -1850,6 +2207,7 @@ app.post("/api/subscribe", (req, res) => {
 
   return res.json({
     success: true,
+
     subscriptions: subscriptions.length
   });
 });
@@ -1862,6 +2220,7 @@ app.post("/api/test-push", async (req, res) => {
   if (!pushConfigured) {
     return res.status(400).json({
       success: false,
+
       error: "VAPID_NOT_CONFIGURED"
     });
   }
@@ -1869,11 +2228,13 @@ app.post("/api/test-push", async (req, res) => {
   if (!subscriptions.length) {
     return res.status(400).json({
       success: false,
+
       error: "NO_SUBSCRIPTIONS"
     });
   }
 
   let sent = 0;
+
   const remaining = [];
 
   for (const sub of subscriptions) {
@@ -1882,15 +2243,19 @@ app.post("/api/test-push", async (req, res) => {
         sub,
         JSON.stringify({
           title: "FAROGH Trader PRO",
+
           body:
             "اعلان آزمایشی با موفقیت ارسال شد 🚀",
+
           tag: "farogh-test",
+
           url:
             "https://kia20k.github.io/FAR-Trader/"
         })
       );
 
       sent++;
+
       remaining.push(sub);
 
     } catch (e) {
@@ -1909,11 +2274,14 @@ app.post("/api/test-push", async (req, res) => {
   }
 
   subscriptions = remaining;
+
   saveJson(SUB_FILE, subscriptions);
 
   res.json({
     success: sent > 0,
+
     sent,
+
     total: subscriptions.length
   });
 });
@@ -1925,6 +2293,7 @@ app.post("/api/test-push", async (req, res) => {
 app.get("/api/scan", async (req, res) => {
   res.json({
     ...(await runScan()),
+
     status: getStatus()
   });
 });
@@ -1932,6 +2301,7 @@ app.get("/api/scan", async (req, res) => {
 app.post("/api/scan", async (req, res) => {
   res.json({
     ...(await runScan()),
+
     status: getStatus()
   });
 });
@@ -1942,11 +2312,21 @@ app.post("/api/scan", async (req, res) => {
 
 app.listen(PORT, () => {
   console.log("====================================");
+
   console.log(`FAROGH TRADER PRO V${VERSION}`);
+
   console.log("TOP 50 BYBIT USDT PERPETUAL TURNOVER");
+
   console.log("1H TREND | 15M STRUCTURE | 5M ENTRY");
-  console.log("CLOSED CANDLES | LATE ENTRY FILTER");
+
+  console.log("CLOSED CANDLES | IMPROVED BOS");
+
+  console.log("ROBUST VOLUME | ENTRY VALIDATION");
+
+  console.log("ATR STOP LOSS | THREE TAKE PROFITS");
+
   console.log("SIGNAL ONLY — NO AUTO TRADING");
+
   console.log("====================================");
 
   runScan();
