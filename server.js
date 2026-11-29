@@ -1,5 +1,5 @@
 // ======================================================
-// FAR TRADER V8.3 PROFESSIONAL
+// FAR TRADER V8.4 PROFESSIONAL
 // BYBIT USDT PERPETUAL FUTURES
 // TOP 100 VOLUME SCANNER
 // TREND 1H | STRUCTURE 15M | ENTRY 5M
@@ -19,7 +19,7 @@ app.use(express.json({ limit: "1mb" }));
 const PORT = process.env.PORT || 3000;
 const BYBIT = "https://api.bybit.com";
 
-const VERSION = "8.3";
+const VERSION = "8.4";
 
 const SCAN_INTERVAL = 60000;
 
@@ -34,6 +34,10 @@ const CONCURRENCY = 6;
 const SIGNAL_COOLDOWN = 30 * 60 * 1000;
 
 const REQUEST_TIMEOUT = 12000;
+
+const EXCLUDED_SYMBOLS = new Set([
+    "XRPUSDT"
+]);
 
 let signals = [];
 let history = [];
@@ -66,6 +70,8 @@ const VAPID_PRIVATE_KEY =
 const VAPID_EMAIL =
     process.env.VAPID_EMAIL || "mailto:admin@example.com";
 
+let pushConfigured = false;
+
 if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
     try {
         webpush.setVapidDetails(
@@ -73,8 +79,11 @@ if (VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
             VAPID_PUBLIC_KEY,
             VAPID_PRIVATE_KEY
         );
+
+        pushConfigured = true;
+
     } catch (error) {
-        console.error("VAPID configuration error:", error.message);
+        console.error("VAPID error:", error.message);
     }
 }
 
@@ -110,10 +119,15 @@ function isValidPrice(value) {
     return Number.isFinite(value) && value > 0;
 }
 
+function isTradeSide(side) {
+    return side === "BUY" || side === "SELL";
+}
+
 function tradable(signal) {
+
     return Boolean(
         signal &&
-        (signal.side === "BUY" || signal.side === "SELL") &&
+        isTradeSide(signal.side) &&
         signal.entry > 0 &&
         signal.stopLoss > 0 &&
         signal.takeProfit1 > 0 &&
@@ -142,7 +156,7 @@ async function apiRequest(url, retries = 3) {
             const response = await fetch(url, {
                 signal: AbortSignal.timeout(REQUEST_TIMEOUT),
                 headers: {
-                    "User-Agent": "FAR-Trader-V8.3"
+                    "User-Agent": "FAR-Trader-V8.4"
                 }
             });
 
@@ -264,7 +278,8 @@ async function getInstruments() {
 
         item.status === "Trading" &&
         item.quoteCoin === "USDT" &&
-        item.contractType === "LinearPerpetual"
+        item.contractType === "LinearPerpetual" &&
+        !EXCLUDED_SYMBOLS.has(item.symbol)
 
     );
 
@@ -294,6 +309,7 @@ async function getTopSymbols() {
         .filter(item =>
 
             allowed.has(item.symbol) &&
+            !EXCLUDED_SYMBOLS.has(item.symbol) &&
             safeNumber(item.turnover24h) >= MIN_TURNOVER &&
             isValidPrice(safeNumber(item.lastPrice))
 
@@ -714,10 +730,10 @@ function validRSI(value, side) {
 }
 
 // ======================================================
-// SCORE
+// SCORE ENGINE
 // ======================================================
 
-function calculateScore(data, side) {
+function calculateDirectionScore(data, side) {
 
     let score = 0;
 
@@ -755,11 +771,18 @@ function calculateScore(data, side) {
 
     if (validRSI(data.rsi5M, side)) score += 5;
 
+    if (data.volumeStrong) score += 5;
+
+    return clamp(score, 0, 100);
+}
+
+function calculateReadinessScore(data, side) {
+
+    let score = calculateDirectionScore(data, side);
+
     if (data.pullbackConfirmed) score += 10;
 
     if (data.candleConfirmed) score += 10;
-
-    if (data.volumeStrong) score += 5;
 
     return clamp(score, 0, 100);
 }
@@ -818,7 +841,6 @@ function calculateRisk(side, candles, entry, atrValue, levels) {
         return null;
     }
 
-    // Require enough room for TP3 at 3R.
     if (rewardRoom < risk * 3) {
         return null;
     }
@@ -870,6 +892,50 @@ function calculateRisk(side, candles, entry, atrValue, levels) {
 }
 
 // ======================================================
+// CANDIDATE STATUS
+// ======================================================
+
+function getCandidateStatus(data) {
+
+    const side = data.side;
+
+    if (data.fakeBreakout) {
+        return "BLOCKED_FAKE_BREAKOUT";
+    }
+
+    if (!data.trendAligned) {
+        return "WAIT";
+    }
+
+    if (!data.pullbackConfirmed) {
+        return "WAIT_PULLBACK";
+    }
+
+    if (!data.candleConfirmed) {
+        return "WAIT_CONFIRMATION";
+    }
+
+    if (!data.volumeStrong) {
+        return "WAIT_VOLUME";
+    }
+
+    if (!validRSI(data.rsi15M, side) ||
+        !validRSI(data.rsi5M, side)) {
+        return "WAIT_RSI";
+    }
+
+    if (data.lateEntry) {
+        return "BLOCKED_LATE_ENTRY";
+    }
+
+    if (!data.riskData) {
+        return "BLOCKED_RISK";
+    }
+
+    return "READY";
+}
+
+// ======================================================
 // ANALYSIS ENGINE
 // ======================================================
 
@@ -904,9 +970,6 @@ async function analyzeSymbol(item) {
         const closes15 = m15.map(c => c.close);
         const closes5 = m5.map(c => c.close);
 
-        const e20 = ema(closes5, 20);
-        const e50 = ema(closes5, 50);
-
         const rsi15 = rsi(closes15);
         const rsi5 = rsi(closes5);
 
@@ -922,8 +985,6 @@ async function analyzeSymbol(item) {
         if (
             !atr15 ||
             !atr5 ||
-            !e20 ||
-            !e50 ||
             !entryPrice ||
             !levels.support ||
             !levels.resistance
@@ -935,6 +996,9 @@ async function analyzeSymbol(item) {
 
         const fakeBreakout =
             detectFakeBreakout(m5);
+
+        const lateEntry =
+            isLateEntry(m5, atr5, item.change24h);
 
         const buyPullback =
             detectPullback(m5, "BUY", atr5);
@@ -948,11 +1012,25 @@ async function analyzeSymbol(item) {
         const sellCandle =
             candleConfirmation(m5, "SELL");
 
+        const buyAligned =
+            trend1H === "BULLISH" &&
+            trend15M === "BULLISH" &&
+            trend5M === "BULLISH";
+
+        const sellAligned =
+            trend1H === "BEARISH" &&
+            trend15M === "BEARISH" &&
+            trend5M === "BEARISH";
+
         const buyData = {
+
+            side: "BUY",
 
             trend1H,
             trend15M,
             trend5M,
+
+            trendAligned: buyAligned,
 
             rsi15M: rsi15,
             rsi5M: rsi5,
@@ -960,15 +1038,21 @@ async function analyzeSymbol(item) {
             pullbackConfirmed: buyPullback,
             candleConfirmed: buyCandle,
 
-            volumeStrong
+            volumeStrong,
+            fakeBreakout,
+            lateEntry
 
         };
 
         const sellData = {
 
+            side: "SELL",
+
             trend1H,
             trend15M,
             trend5M,
+
+            trendAligned: sellAligned,
 
             rsi15M: rsi15,
             rsi5M: rsi5,
@@ -976,115 +1060,83 @@ async function analyzeSymbol(item) {
             pullbackConfirmed: sellPullback,
             candleConfirmed: sellCandle,
 
-            volumeStrong
+            volumeStrong,
+            fakeBreakout,
+            lateEntry
 
         };
 
-        const buyScore = calculateScore(buyData, "BUY");
+        const buyDirection =
+            calculateDirectionScore(buyData, "BUY");
 
-        const sellScore = calculateScore(sellData, "SELL");
+        const sellDirection =
+            calculateDirectionScore(sellData, "SELL");
 
-        let side = "WAIT";
+        const buyReadiness =
+            calculateReadinessScore(buyData, "BUY");
 
-        let selectedScore = Math.max(buyScore, sellScore);
+        const sellReadiness =
+            calculateReadinessScore(sellData, "SELL");
 
-        const buyValid =
-
-            buyScore >= MIN_SCORE &&
-
-            buyScore > sellScore &&
-
-            trend1H === "BULLISH" &&
-
-            trend15M === "BULLISH" &&
-
-            trend5M === "BULLISH" &&
-
-            buyPullback &&
-
-            buyCandle &&
-
-            volumeStrong &&
-
-            validRSI(rsi15, "BUY") &&
-
-            validRSI(rsi5, "BUY");
-
-        const sellValid =
-
-            sellScore >= MIN_SCORE &&
-
-            sellScore > buyScore &&
-
-            trend1H === "BEARISH" &&
-
-            trend15M === "BEARISH" &&
-
-            trend5M === "BEARISH" &&
-
-            sellPullback &&
-
-            sellCandle &&
-
-            volumeStrong &&
-
-            validRSI(rsi15, "SELL") &&
-
-            validRSI(rsi5, "SELL");
-
-        if (!fakeBreakout) {
-
-            if (buyValid) side = "BUY";
-
-            if (sellValid) side = "SELL";
-        }
-
-        if (
-            side !== "WAIT" &&
-            isLateEntry(m5, atr5, item.change24h)
-        ) {
-            side = "WAIT";
-        }
-
-        let riskData = null;
-
-        if (side === "BUY" || side === "SELL") {
-
-            riskData = calculateRisk(
-                side,
-                m5,
-                entryPrice,
-                atr5,
-                levels
-            );
-
-            if (!riskData) {
-                side = "WAIT";
-            }
-        }
-
-        if (side === "WAIT") {
-            riskData = null;
-        }
+        const candidateSide =
+            buyDirection >= sellDirection ? "BUY" : "SELL";
 
         const selectedData =
-            side === "BUY" ? buyData :
-            side === "SELL" ? sellData :
-            null;
+            candidateSide === "BUY" ? buyData : sellData;
 
-        const readinessScore = selectedData
-            ? calculateScore(selectedData, side)
-            : 0;
+        const directionScore =
+            candidateSide === "BUY"
+                ? buyDirection
+                : sellDirection;
 
-        const entry = riskData ? riskData.entry : 0;
+        const readinessScore =
+            candidateSide === "BUY"
+                ? buyReadiness
+                : sellReadiness;
 
-        const stopLoss = riskData ? riskData.stopLoss : 0;
+        const riskData = calculateRisk(
+            candidateSide,
+            m5,
+            entryPrice,
+            atr5,
+            levels
+        );
 
-        const takeProfit1 = riskData ? riskData.takeProfit1 : 0;
+        const candidateStatus =
+            getCandidateStatus({
+                ...selectedData,
+                riskData
+            });
 
-        const takeProfit2 = riskData ? riskData.takeProfit2 : 0;
+        const allConditionsValid =
 
-        const takeProfit3 = riskData ? riskData.takeProfit3 : 0;
+            directionScore >= MIN_SCORE &&
+
+            selectedData.trendAligned &&
+
+            selectedData.pullbackConfirmed &&
+
+            selectedData.candleConfirmed &&
+
+            selectedData.volumeStrong &&
+
+            !fakeBreakout &&
+
+            !lateEntry &&
+
+            validRSI(rsi15, candidateSide) &&
+
+            validRSI(rsi5, candidateSide) &&
+
+            riskData !== null;
+
+        const side =
+            allConditionsValid
+                ? candidateSide
+                : "WAIT";
+
+        const finalRisk =
+            allConditionsValid ? riskData : null;
 
         const signal = {
 
@@ -1092,30 +1144,37 @@ async function analyzeSymbol(item) {
 
             side,
 
-            // Directional score is not a win probability.
-            score: round(selectedScore, 0),
+            candidateSide,
 
-            directionScore: round(selectedScore, 0),
+            candidateStatus,
+
+            score: round(readinessScore, 0),
+
+            directionScore: round(directionScore, 0),
 
             readinessScore: round(readinessScore, 0),
 
-            buyScore: round(buyScore, 0),
+            buyScore: round(buyReadiness, 0),
 
-            sellScore: round(sellScore, 0),
+            sellScore: round(sellReadiness, 0),
 
             price: round(item.price),
 
-            entry,
+            entry: finalRisk ? finalRisk.entry : 0,
 
-            stopLoss,
+            stopLoss: finalRisk ? finalRisk.stopLoss : 0,
 
-            takeProfit1,
+            takeProfit1:
+                finalRisk ? finalRisk.takeProfit1 : 0,
 
-            takeProfit2,
+            takeProfit2:
+                finalRisk ? finalRisk.takeProfit2 : 0,
 
-            takeProfit3,
+            takeProfit3:
+                finalRisk ? finalRisk.takeProfit3 : 0,
 
-            riskReward: riskData ? riskData.riskReward : 0,
+            riskReward:
+                finalRisk ? finalRisk.riskReward : 0,
 
             support: round(levels.support),
 
@@ -1134,14 +1193,15 @@ async function analyzeSymbol(item) {
             fakeBreakout,
 
             pullbackConfirmed:
-                selectedData
-                    ? selectedData.pullbackConfirmed
-                    : false,
+                selectedData.pullbackConfirmed,
 
             candleConfirmed:
-                selectedData
-                    ? selectedData.candleConfirmed
-                    : false,
+                selectedData.candleConfirmed,
+
+            lateEntry,
+
+            trendAligned:
+                selectedData.trendAligned,
 
             turnover24h: round(item.turnover, 0),
 
@@ -1160,7 +1220,7 @@ async function analyzeSymbol(item) {
                 ? "SPECIAL"
                 : signal.isTradable && signal.score >= MIN_SCORE
                     ? "STRONG"
-                    : "WAIT";
+                    : "WATCH";
 
         return signal;
 
@@ -1182,7 +1242,7 @@ async function analyzeSymbol(item) {
 
 async function sendPush(title, message) {
 
-    if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+    if (!pushConfigured) {
         return {
             success: false,
             reason: "VAPID keys not configured"
@@ -1279,9 +1339,9 @@ async function notifyNewSignals(newSignals) {
 
         const title = special
 
-            ? `⭐ FAR Trader V8.3 | ${signal.side} ویژه`
+            ? `⭐ FAR Trader V8.4 | ${signal.side} ویژه`
 
-            : `FAR Trader V8.3 | ${signal.side} قوی`;
+            : `FAR Trader V8.4 | ${signal.side} قوی`;
 
         const message =
 
@@ -1315,7 +1375,7 @@ async function scanMarket() {
 
     const started = Date.now();
 
-    console.log("FAR Trader V8.3 scanning...");
+    console.log("FAR Trader V8.4 scanning...");
 
     try {
 
@@ -1341,7 +1401,28 @@ async function scanMarket() {
                     return a.isTradable ? -1 : 1;
                 }
 
-                return b.score - a.score;
+                if (
+                    a.candidateStatus !== b.candidateStatus
+                ) {
+                    const order = {
+                        READY: 0,
+                        WAIT_CONFIRMATION: 1,
+                        WAIT_PULLBACK: 2,
+                        WAIT_VOLUME: 3,
+                        WAIT_RSI: 4,
+                        WAIT: 5,
+                        BLOCKED_LATE_ENTRY: 6,
+                        BLOCKED_RISK: 7,
+                        BLOCKED_FAKE_BREAKOUT: 8
+                    };
+
+                    return (
+                        (order[a.candidateStatus] ?? 9) -
+                        (order[b.candidateStatus] ?? 9)
+                    );
+                }
+
+                return b.readinessScore - a.readinessScore;
             });
 
         const previousMap = new Map(
@@ -1377,6 +1458,10 @@ async function scanMarket() {
                 s => tradable(s)
             ).length,
 
+            watchSignals: valid.filter(
+                s => s.side === "WAIT"
+            ).length,
+
             strongSignals: valid.filter(
 
                 s =>
@@ -1407,7 +1492,7 @@ async function scanMarket() {
 
         console.log(
 
-            "V8.3 completed:",
+            "V8.4 completed:",
 
             valid.length,
 
@@ -1416,6 +1501,10 @@ async function scanMarket() {
             "| Tradable:",
 
             valid.filter(s => tradable(s)).length,
+
+            "| Watch:",
+
+            valid.filter(s => s.side === "WAIT").length,
 
             "| Special:",
 
@@ -1466,7 +1555,7 @@ content="width=device-width, initial-scale=1">
 
 <meta name="theme-color" content="#08111f">
 
-<title>FAR Trader V8.3</title>
+<title>FAR Trader V8.4</title>
 
 <style>
 
@@ -1505,7 +1594,7 @@ a {
 
 <div class="box">
 
-<h1>FAR Trader V8.3 🚀</h1>
+<h1>FAR Trader V8.4 🚀</h1>
 
 <h2 class="green">Backend Online</h2>
 
@@ -1524,6 +1613,8 @@ a {
 <a href="/api/signals">تمام تحلیل‌ها</a>
 
 <a href="/api/tradable-signals">فرصت‌های ورود</a>
+
+<a href="/api/watch-signals">فرصت‌های در انتظار</a>
 
 <a href="/api/strong-signals">سیگنال‌های قوی</a>
 
@@ -1565,6 +1656,10 @@ app.get("/api/status", (req, res) => {
 
         tradableSignals: tradableCount,
 
+        watchSignals: signals.filter(
+            s => s.side === "WAIT"
+        ).length,
+
         strongSignals: signals.filter(
             s => tradable(s) && s.score >= MIN_SCORE
         ).length,
@@ -1579,9 +1674,7 @@ app.get("/api/status", (req, res) => {
 
         scanDurationMs: lastScanDuration,
 
-        pushConfigured: Boolean(
-            VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY
-        ),
+        pushConfigured,
 
         subscriptions: subscriptions.size,
 
@@ -1595,7 +1688,9 @@ app.get("/api/status", (req, res) => {
 
         specialScore: SPECIAL_SCORE,
 
-        concurrency: CONCURRENCY
+        concurrency: CONCURRENCY,
+
+        excludedSymbols: Array.from(EXCLUDED_SYMBOLS)
 
     });
 
@@ -1632,6 +1727,34 @@ app.get("/api/signals", (req, res) => {
 app.get("/api/tradable-signals", (req, res) => {
 
     const result = signals.filter(s => tradable(s));
+
+    res.json({
+
+        success: true,
+
+        version: VERSION,
+
+        count: result.length,
+
+        signals: result
+
+    });
+
+});
+
+// ======================================================
+// WATCH SIGNALS
+// ======================================================
+
+app.get("/api/watch-signals", (req, res) => {
+
+    const result = signals.filter(s =>
+
+        s.side === "WAIT" &&
+        s.candidateSide &&
+        s.directionScore >= 40
+
+    );
 
     res.json({
 
@@ -1739,7 +1862,7 @@ app.post("/api/scan", (req, res) => {
 
         success: true,
 
-        message: "V8.3 scan started"
+        message: "V8.4 scan started"
 
     });
 
@@ -1755,9 +1878,21 @@ app.get("/api/push/public-key", (req, res) => {
 
         publicKey: VAPID_PUBLIC_KEY || null,
 
-        configured: Boolean(
-            VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY
-        )
+        configured: pushConfigured
+
+    });
+
+});
+
+// Backward compatibility with old frontend.
+
+app.get("/api/push/key", (req, res) => {
+
+    res.json({
+
+        publicKey: VAPID_PUBLIC_KEY || null,
+
+        configured: pushConfigured
 
     });
 
@@ -1834,8 +1969,8 @@ app.post("/api/push/test", async (req, res) => {
     try {
 
         const result = await sendPush(
-            "FAR Trader V8.3",
-            "آزمایش اعلان با موفقیت ارسال شد."
+            "FAR Trader V8.4",
+            "آزمایش اعلان FAR Trader V8.4"
         );
 
         res.json(result);
