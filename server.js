@@ -1659,8 +1659,8 @@ async function mapLimit(items, limit, worker) {
     )
   );
 
-  return results;
-)
+    return results;
+}
 
   // ======================================================
 // GROQ CHAT COMPLETIONS API
