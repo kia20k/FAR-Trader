@@ -22,8 +22,8 @@ const app = express();
 const VERSION = "10.1";
 const PORT = process.env.PORT || 3000;
 const BYBIT = "https://api.bybit.com";
-const OPENAI_URL = "https://api.openai.com/v1/responses";
-const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-6-luna";
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 
 const CFG = {
   MAX_SYMBOLS: 50,
