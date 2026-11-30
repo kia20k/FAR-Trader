@@ -2502,17 +2502,19 @@ function getStatus() {
 
     statusCounts: counts,
 
-    engine: "RULE_BASED_PLUS_OPENAI",
+    engine: "RULE_BASED_PLUS_GROQ",
 
     autoTrading: false,
 
     aiConfigured:
-      Boolean(process.env.OPENAI_API_KEY),
+      Boolean(process.env.GROQ_API_KEY),
 
     aiEnabled:
-      Boolean(process.env.OPENAI_API_KEY),
+      Boolean(process.env.GROQ_API_KEY),
 
-    aiModel: OPENAI_MODEL,
+    aiProvider: "GROQ",
+
+    aiModel: GROQ_MODEL,
 
     aiReviewed,
     aiApproved,
@@ -2534,6 +2536,263 @@ function getStatus() {
     cachedKlineSets: scanKlineCache.size
   };
 }
+
+// ======================================================
+// API ROUTES
+// ======================================================
+
+app.get("/", (req, res) => {
+  res.json({
+    name: "FAROGH Trader PRO",
+
+    version: VERSION,
+
+    online: true,
+
+    message:
+      "Bybit USDT Perpetual Futures Scanner",
+
+    aiProvider: "GROQ",
+
+    autoTrading: false
+  });
+});
+
+app.get("/api/status", (req, res) => {
+  res.json(getStatus());
+});
+
+app.get("/api/signals", (req, res) => {
+  res.json({
+    success: true,
+
+    name: "FAROGH Trader PRO",
+
+    version: VERSION,
+
+    updatedAt: lastScan,
+
+    count: signals.length,
+
+    signals,
+
+    aiIdeas
+  });
+});
+
+app.get("/api/ready", (req, res) => {
+  const a = signals.filter(
+    s =>
+      s.ready &&
+      s.ai?.decision === "APPROVE"
+  );
+
+  res.json({
+    success: true,
+
+    version: VERSION,
+
+    count: a.length,
+
+    signals: a
+  });
+});
+
+app.get("/api/ai-ideas", (req, res) => {
+  res.json({
+    success: true,
+
+    count: aiIdeas.length,
+
+    ideas: aiIdeas
+  });
+});
+
+app.get("/api/vapid-public-key", (req, res) => {
+  res.json({
+    success: Boolean(VAPID_PUBLIC_KEY),
+
+    publicKey: VAPID_PUBLIC_KEY || null
+  });
+});
+
+// ======================================================
+// SUBSCRIBE
+// ======================================================
+
+app.post("/api/subscribe", (req, res) => {
+  const sub = req.body;
+
+  if (
+    !sub ||
+    typeof sub.endpoint !== "string" ||
+    sub.endpoint.length > 2048 ||
+    !/^https:\/\//i.test(sub.endpoint) ||
+    typeof sub.keys?.p256dh !== "string" ||
+    typeof sub.keys?.auth !== "string"
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: "INVALID_SUBSCRIPTION"
+    });
+  }
+
+  const i = subscriptions.findIndex(
+    x => x.endpoint === sub.endpoint
+  );
+
+  if (i >= 0) {
+    subscriptions[i] = sub;
+
+  } else {
+    subscriptions.push(sub);
+  }
+
+  saveJson(
+    SUB_FILE,
+    subscriptions
+  );
+
+  return res.json({
+    success: true,
+
+    subscriptions: subscriptions.length
+  });
+});
+
+// ======================================================
+// TEST PUSH
+// ======================================================
+
+app.post("/api/test-push", async (req, res) => {
+  if (!pushConfigured) {
+    return res.status(400).json({
+      success: false,
+      error: "VAPID_NOT_CONFIGURED"
+    });
+  }
+
+  if (!subscriptions.length) {
+    return res.status(400).json({
+      success: false,
+      error: "NO_SUBSCRIPTIONS"
+    });
+  }
+
+  let sent = 0;
+
+  const keep = [];
+
+  for (const sub of subscriptions) {
+    try {
+      await webpush.sendNotification(
+        sub,
+        JSON.stringify({
+          title: "FAROGH Trader PRO",
+
+          body:
+            "اعلان آزمایشی با موفقیت ارسال شد 🚀",
+
+          tag: "farogh-test",
+
+          url:
+            "https://kia20k.github.io/FAR-Trader/"
+        })
+      );
+
+      sent++;
+
+      keep.push(sub);
+
+    } catch (e) {
+      if (
+        e.statusCode !== 404 &&
+        e.statusCode !== 410
+      ) {
+        keep.push(sub);
+      }
+    }
+  }
+
+  subscriptions = keep;
+
+  saveJson(
+    SUB_FILE,
+    subscriptions
+  );
+
+  res.json({
+    success: sent > 0,
+
+    sent,
+
+    total: subscriptions.length
+  });
+});
+
+// ======================================================
+// MANUAL SCAN
+// ======================================================
+
+async function manualScan(req, res) {
+  const result = await runScan();
+
+  res.json({
+    ...result,
+
+    status: getStatus()
+  });
+}
+
+app.post("/api/scan", manualScan);
+
+// Keep GET compatibility with the existing mobile UI.
+app.get("/api/scan", manualScan);
+
+// ======================================================
+// SERVER START
+// ======================================================
+
+app.listen(PORT, () => {
+  console.log("====================================");
+
+  console.log(
+    `FAROGH TRADER PRO V${VERSION}`
+  );
+
+  console.log(
+    "BYBIT USDT LINEAR PERPETUAL | TOP 50 TURNOVER"
+  );
+
+  console.log(
+    "1H TREND | 15M BOS | 5M CLOSED-CANDLE ENTRY"
+  );
+
+  console.log(
+    "PRO AI-GATED | SEPARATE AI IDEA | NO AUTO TRADING"
+  );
+
+  console.log(
+    `Groq: ${
+      process.env.GROQ_API_KEY
+        ? "CONFIGURED"
+        : "NOT CONFIGURED (PRO will fail closed)"
+    }`
+  );
+
+  console.log(
+    `AI MODEL: ${GROQ_MODEL}`
+  );
+
+  console.log("====================================");
+
+  runScan();
+
+  setInterval(
+    runScan,
+    CFG.SCAN_MS
+  );
+});
 
 // ======================================================
 // API ROUTES
