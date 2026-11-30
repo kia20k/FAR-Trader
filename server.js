@@ -1660,10 +1660,10 @@ async function mapLimit(items, limit, worker) {
   );
 
   return results;
-}
+)
 
-// ======================================================
-// OPENAI RESPONSES API
+  // ======================================================
+// GROQ CHAT COMPLETIONS API
 // ======================================================
 
 const AI_SCHEMA = {
@@ -1701,41 +1701,20 @@ const AI_SCHEMA = {
   ]
 };
 
-function extractOutputText(response) {
-  for (const item of response.output || []) {
-    if (item.type === "message") {
-      for (const c of item.content || []) {
-        if (
-          c.type === "output_text" &&
-          typeof c.text === "string"
-        ) {
-          return c.text;
-        }
-      }
-
-      for (const c of item.content || []) {
-        if (c.type === "refusal") {
-          throw new Error("OPENAI_REFUSAL");
-        }
-      }
-    }
-  }
-
-  throw new Error("OPENAI_EMPTY_OUTPUT");
-}
-
 async function callAI(reviewType, payload) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error("OPENAI_NOT_CONFIGURED");
+
+  if (!process.env.GROQ_API_KEY) {
+    throw new Error("GROQ_NOT_CONFIGURED");
   }
 
   const key =
     `${reviewType}:` +
     `${payload.symbol}:` +
     `${payload.candleTime || 0}:` +
-    `${payload.side || "BOTH"}`;
+    `${payload.side || "BOTH"}:` +
+    `${JSON.stringify(payload)}`;
 
-  // Check cache BEFORE checking the scan budget.
+  // Check cache before scan budget.
   const cached = aiCache.get(key);
 
   if (
@@ -1758,48 +1737,53 @@ async function callAI(reviewType, payload) {
 
   const timer = setTimeout(
     () => controller.abort(),
-    CFG.OPENAI_TIMEOUT
+    CFG.GROQ_TIMEOUT
   );
 
   const instruction =
     reviewType === "PRO"
 
-      ? "You are a cautious market-setup reviewer. Evaluate only the supplied already-computed technical setup. Do not invent prices, indicators, chart facts, or levels. Approve only if evidence is internally consistent, timely, and risk is coherent. Any uncertainty means REJECT. Return APPROVE or REJECT."
+      ? "You are a cautious market setup reviewer. Evaluate only the supplied technical facts. Never invent prices, indicators, chart facts or levels. Approve only when evidence is consistent, timely and risk is coherent. Any uncertainty means REJECT. Return only APPROVE or REJECT."
 
-      : "You are a cautious market idea classifier. Based only on supplied market facts and two-sided technical checks, choose BUY, SELL, or WAIT. AI IDEA is never itself an order. If no clear directional edge, choose WAIT. Do not invent prices or levels. The application separately enforces all technical/risk gates.";
+      : "You are a cautious market idea classifier. Based only on supplied market facts and technical checks, choose BUY, SELL or WAIT. If there is no clear directional edge, choose WAIT. Never invent prices or levels. AI IDEA is not an order. The application separately enforces all technical and risk gates.";
 
   const body = {
-    model: OPENAI_MODEL,
+    model: GROQ_MODEL,
 
-    instructions: instruction,
-
-    input: [
+    messages: [
+      {
+        role: "system",
+        content: instruction
+      },
       {
         role: "user",
         content: JSON.stringify(payload)
       }
     ],
 
-    text: {
-      format: {
-        type: "json_schema",
+    response_format: {
+      type: "json_schema",
+
+      json_schema: {
         name: "farogh_market_review",
         strict: true,
         schema: AI_SCHEMA
       }
     },
 
-    max_output_tokens: 220
+    max_completion_tokens: 220,
+    temperature: 0
   };
 
   try {
-    const res = await fetch(OPENAI_URL, {
+
+    const res = await fetch(GROQ_URL, {
       method: "POST",
       signal: controller.signal,
 
       headers: {
         "Authorization":
-          `Bearer ${process.env.OPENAI_API_KEY}`,
+          `Bearer ${process.env.GROQ_API_KEY}`,
 
         "Content-Type": "application/json"
       },
@@ -1811,33 +1795,53 @@ async function callAI(reviewType, payload) {
 
     if (!res.ok) {
       throw new Error(
-        `OPENAI_HTTP_${res.status}: ${raw.slice(0, 250)}`
+        `GROQ_HTTP_${res.status}: ${raw.slice(0, 250)}`
       );
     }
 
     const response = JSON.parse(raw);
 
-    if (response.status === "incomplete") {
-      throw new Error("OPENAI_INCOMPLETE");
+    const message =
+      response.choices?.[0]?.message;
+
+    if (!message) {
+      throw new Error("GROQ_EMPTY_OUTPUT");
     }
 
-    const parsed = JSON.parse(
-      extractOutputText(response)
-    );
+    if (message.refusal) {
+      throw new Error("GROQ_REFUSAL");
+    }
+
+    if (
+      typeof message.content !== "string" ||
+      !message.content.trim()
+    ) {
+      throw new Error("GROQ_INVALID_OUTPUT");
+    }
+
+    const parsed = JSON.parse(message.content);
 
     if (
       !parsed ||
-      ![
-        "APPROVE",
-        "REJECT",
-        "BUY",
-        "SELL",
-        "WAIT"
-      ].includes(parsed.decision) ||
       typeof parsed.reason_fa !== "string" ||
       !Array.isArray(parsed.risk_flags)
     ) {
-      throw new Error("OPENAI_INVALID_SCHEMA");
+      throw new Error("GROQ_INVALID_SCHEMA");
+    }
+
+    // Separate decision validation.
+    if (
+      reviewType === "PRO" &&
+      !["APPROVE", "REJECT"].includes(parsed.decision)
+    ) {
+      throw new Error("GROQ_INVALID_PRO_DECISION");
+    }
+
+    if (
+      reviewType !== "PRO" &&
+      !["BUY", "SELL", "WAIT"].includes(parsed.decision)
+    ) {
+      throw new Error("GROQ_INVALID_IDEA_DECISION");
     }
 
     const value = {
@@ -1852,7 +1856,6 @@ async function callAI(reviewType, payload) {
 
     if (aiCache.size > 500) {
       const oldest = aiCache.keys().next().value;
-
       aiCache.delete(oldest);
     }
 
