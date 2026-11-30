@@ -54,8 +54,8 @@ const CFG = {
   MAX_STRUCTURE_DISTANCE_ATR: 8,
 
   REQUEST_TIMEOUT: 12000,
-  OPENAI_TIMEOUT: 15000,
-
+  GROQ_TIMEOUT: 20000,
+  
   RETRIES: 2,
 
   // Keep conservative Bybit request settings.
