@@ -1424,7 +1424,6 @@ async function reviewPro(analysis) {
     };
   }
 
-  // شمارش درخواست هوش مصنوعی
   stats.diagnostics.aiCalls++;
 
   const ai = await callAI(
@@ -1440,14 +1439,12 @@ async function reviewPro(analysis) {
     };
   }
 
-  // پاسخ موفق هوش مصنوعی
   stats.diagnostics.aiSuccess++;
 
   const approved =
     ai.decision === analysis.side &&
     ai.confidence >= 75;
 
-  // شمارش نتیجه موتور PRO
   if (approved) {
     stats.diagnostics.proApproved++;
   } else {
