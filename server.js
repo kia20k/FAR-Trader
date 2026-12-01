@@ -2425,9 +2425,8 @@ async function runScan() {
 
     // گزارش تشخیصی همین اسکن
     const diagnosticReport = {
-      ...stats.diagnostics,
-      aiErrors: stats.aiErrors
-    };
+  ...stats.diagnostics
+};
 
     return {
       ok: true,
