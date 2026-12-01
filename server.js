@@ -1762,15 +1762,8 @@ async function callAI(reviewType, payload) {
     ],
 
     response_format: {
-      type: "json_schema",
-
-      json_schema: {
-        name: "farogh_market_review",
-        strict: true,
-        schema: AI_SCHEMA
-      }
-    },
-
+  type: "json_object"
+},
     max_completion_tokens: 220,
     temperature: 0
   };
