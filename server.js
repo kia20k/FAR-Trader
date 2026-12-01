@@ -16,7 +16,7 @@ const webpush = require("web-push");
 const fs = require("fs");
 const path = require("path");
 require("dotenv").config();
-
+const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const app = express();
 
 const VERSION = "10.1";
