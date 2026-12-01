@@ -1837,16 +1837,19 @@ Return JSON only:
     );
 
     if (!response.ok) {
-      console.error(
-        "GROQ HTTP ERROR:",
-        response.status
-      );
+  const errorBody = await response.text();
 
-      return {
-        ok: false,
-        error: `GROQ_HTTP_${response.status}`
-      };
-    }
+  console.error(
+    "GROQ HTTP ERROR:",
+    response.status,
+    errorBody.slice(0, 1500)
+  );
+
+  return {
+    ok: false,
+    error: `GROQ_HTTP_${response.status}`
+  };
+}
 
     const raw = await response.json();
 
