@@ -2458,7 +2458,6 @@ async function runScan() {
       error: error.message,
       diagnostics: {
         ...stats.diagnostics,
-        aiErrors: stats.aiErrors
       }
     };
 
