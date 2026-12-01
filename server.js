@@ -1740,12 +1740,12 @@ async function callAI(reviewType, payload) {
     CFG.GROQ_TIMEOUT
   );
 
-  const instruction =
+    const instruction =
     reviewType === "PRO"
 
-      ? "You are a cautious market setup reviewer. Evaluate only the supplied technical facts. Never invent prices, indicators, chart facts or levels. Approve only when evidence is consistent, timely and risk is coherent. Any uncertainty means REJECT. Return only APPROVE or REJECT."
+      ? "You are a cautious market setup reviewer. Evaluate only the supplied technical facts. Never invent prices, indicators, chart facts or levels. Approve only when evidence is consistent, timely and risk is coherent. Any uncertainty means REJECT. Return a JSON object with exactly three fields: decision, reason_fa, risk_flags. The decision must be APPROVE or REJECT. reason_fa must be a Persian string. risk_flags must be an array of strings."
 
-      : "You are a cautious market idea classifier. Based only on supplied market facts and technical checks, choose BUY, SELL or WAIT. If there is no clear directional edge, choose WAIT. Never invent prices or levels. AI IDEA is not an order. The application separately enforces all technical and risk gates.";
+      : "You are a cautious market idea classifier. Based only on supplied market facts and technical checks, choose BUY, SELL or WAIT. If there is no clear directional edge, choose WAIT. Never invent prices or levels. AI IDEA is not an order. The application separately enforces all technical and risk gates. Return a JSON object with exactly three fields: decision, reason_fa, risk_flags. The decision must be BUY, SELL or WAIT. reason_fa must be a Persian string. risk_flags must be an array of strings.";
 
   const body = {
     model: GROQ_MODEL,
