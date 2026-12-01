@@ -1348,7 +1348,7 @@ async function reviewPro(analysis) {
   }
 
   // شمارش درخواست هوش مصنوعی
-  stats.aiCalls++;
+  stats.diagnostics.aiCalls++;
 
   const ai = await callAI(
     buildAIPrompt(analysis)
@@ -1364,7 +1364,7 @@ async function reviewPro(analysis) {
   }
 
   // پاسخ موفق هوش مصنوعی
-  stats.aiSuccess++;
+  stats.diagnostics.aiSuccess++;
 
   const approved =
     ai.decision === analysis.side &&
@@ -1372,9 +1372,9 @@ async function reviewPro(analysis) {
 
   // شمارش نتیجه موتور PRO
   if (approved) {
-    stats.proApproved++;
+    stats.diagnostics.proApproved++;
   } else {
-    stats.proRejected++;
+    stats.diagnostics.proRejected++;
   }
 
   return {
