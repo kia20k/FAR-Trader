@@ -76,7 +76,6 @@ const RECV_WINDOW = "5000";
 // GLOBAL STATE
 // ======================================================
 
-
 let stats = {
   scans: 0,
 
@@ -87,42 +86,41 @@ let stats = {
   tradesSkipped: 0,
 
   aiErrors: 0,
-  aiCalls: 0,
-  aiSuccess: 0,
-
   apiErrors: 0,
 
   diagnostics: {
-  symbolsScanned: 0,
+    symbolsScanned: 0,
 
-  bullishTrend: 0,
-  bearishTrend: 0,
-  neutralTrend: 0,
+    bullishTrend: 0,
+    bearishTrend: 0,
+    neutralTrend: 0,
 
-  buyEntries: 0,
-  sellEntries: 0,
-  waitEntries: 0,
+    buyEntries: 0,
+    sellEntries: 0,
+    waitEntries: 0,
 
-  bullishBOS: 0,
-  bearishBOS: 0,
-  noBOS: 0,
+    bullishBOS: 0,
+    bearishBOS: 0,
+    noBOS: 0,
 
-  technicalReady: 0,
-  technicalRejected: 0,
+    technicalReady: 0,
+    technicalRejected: 0,
 
-  invalidLevels: 0,
+    invalidLevels: 0,
 
-  aiCalls: 0,
-  aiSuccess: 0,
+    aiCalls: 0,
+    aiSuccess: 0,
+    aiErrors: 0,
 
-  proApproved: 0,
-  proRejected: 0,
+    proApproved: 0,
+    proRejected: 0,
 
-  aiIdeaTradable: 0,
-  aiIdeaRejected: 0,
+    aiIdeaTradable: 0,
+    aiIdeaRejected: 0,
 
-  analysisErrors: 0
-}
+    analysisErrors: 0
+  }
+};
 // ======================================================
 // DATA STORAGE
 // ======================================================
