@@ -1812,8 +1812,13 @@ Return JSON only:
           max_tokens: 300,
 
           response_format: {
-            type: "json_object"
-          },
+  type: "json_schema",
+  json_schema: {
+    name: "farogh_ai_decision",
+    strict: true,
+    schema: AI_SCHEMA
+  }
+},
 
           messages: [
             {
