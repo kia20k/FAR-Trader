@@ -910,6 +910,11 @@ function analyzeEntry5M(candles, trend) {
 // ======================================================
 
 async function analyzeSymbol(symbol) {
+  const d = stats.diagnostics;
+
+  // شمارش نمادهای بررسی‌شده
+  d.symbolsScanned++;
+
   try {
     const [
       candles1H,
@@ -923,10 +928,29 @@ async function analyzeSymbol(symbol) {
       getInstrumentInfo(symbol)
     ]);
 
+    // تحلیل روند یک‌ساعته
     const trend = analyzeTrend1H(candles1H);
 
+    if (trend.trend === "BULLISH") {
+      d.bullishTrend++;
+    } else if (trend.trend === "BEARISH") {
+      d.bearishTrend++;
+    } else {
+      d.neutralTrend++;
+    }
+
+    // تحلیل ساختار ۱۵ دقیقه
     const structure = analyzeStructure15M(candles15M);
 
+    if (structure.bullishBOS) {
+      d.bullishBOS++;
+    } else if (structure.bearishBOS) {
+      d.bearishBOS++;
+    } else {
+      d.noBOS++;
+    }
+
+    // تحلیل نقطه ورود ۵ دقیقه
     const entry = analyzeEntry5M(
       candles5M,
       trend.trend
@@ -934,20 +958,32 @@ async function analyzeSymbol(symbol) {
 
     const side = entry.side;
 
+    if (side === "BUY") {
+      d.buyEntries++;
+    } else if (side === "SELL") {
+      d.sellEntries++;
+    } else {
+      d.waitEntries++;
+    }
+
+    // بررسی هماهنگی روند و جهت معامله
     const trendMatches =
       (side === "BUY" && trend.trend === "BULLISH") ||
       (side === "SELL" && trend.trend === "BEARISH");
 
+    // بررسی شکست ساختار
     const structureMatches =
       (side === "BUY" && structure.bullishBOS) ||
       (side === "SELL" && structure.bearishBOS);
 
-    const technicalReady =
+    // تأیید اولیه شرایط تکنیکال
+    const technicalCondition =
       isValidSide(side) &&
       trendMatches &&
       structureMatches &&
       entry.atr > 0;
 
+    // محاسبه حد ضرر و حد سود
     const levels = calculateTradeLevels({
       side,
       entry: entry.entry,
@@ -955,6 +991,37 @@ async function analyzeSymbol(symbol) {
       structure,
       instrument
     });
+
+    // بررسی نهایی شرایط ورود
+    const technicalReady =
+      technicalCondition &&
+      levels.valid === true;
+
+    if (technicalReady) {
+      d.technicalReady++;
+    } else {
+      d.technicalRejected++;
+    }
+
+    // شمارش سطوح نامعتبر
+    if (technicalCondition && !levels.valid) {
+      d.invalidLevels++;
+    }
+
+    // دلیل رد شدن نماد
+    let rejectionReason = null;
+
+    if (!isValidSide(side)) {
+      rejectionReason = "NO_VALID_ENTRY";
+    } else if (!trendMatches) {
+      rejectionReason = "TREND_MISMATCH";
+    } else if (!structureMatches) {
+      rejectionReason = "BOS_NOT_CONFIRMED";
+    } else if (!(entry.atr > 0)) {
+      rejectionReason = "INVALID_ATR";
+    } else if (!levels.valid) {
+      rejectionReason = levels.reason || "INVALID_LEVELS";
+    }
 
     const result = {
       symbol,
@@ -969,9 +1036,9 @@ async function analyzeSymbol(symbol) {
 
       entryData: entry,
 
-      technicalReady:
-        technicalReady &&
-        levels.valid,
+      technicalReady,
+
+      rejectionReason,
 
       levels,
 
@@ -989,16 +1056,18 @@ async function analyzeSymbol(symbol) {
     return result;
 
   } catch (error) {
+    d.analysisErrors++;
+
     return {
       symbol,
       side: "WAIT",
       technicalReady: false,
+      rejectionReason: "ANALYSIS_ERROR",
       error: error.message,
       updatedAt: new Date().toISOString()
     };
   }
 }
-
 // ======================================================
 // TRADE LEVELS
 // ======================================================
