@@ -1401,6 +1401,8 @@ async function reviewIdea(analysis) {
     };
   }
 
+  stats.diagnostics.aiCalls++;
+
   const ai = await callAI(
     buildAIPrompt(analysis)
   );
@@ -1415,6 +1417,8 @@ async function reviewIdea(analysis) {
     };
   }
 
+  stats.diagnostics.aiSuccess++;
+
   const matchingSide =
     ai.decision === analysis.side;
 
@@ -1422,6 +1426,12 @@ async function reviewIdea(analysis) {
     matchingSide &&
     ai.confidence >= 75 &&
     analysis.levels?.valid === true;
+
+  if (tradable) {
+    stats.diagnostics.aiIdeaTradable++;
+  } else {
+    stats.diagnostics.aiIdeaRejected++;
+  }
 
   return {
     status: tradable ? "READY" : "WAIT",
