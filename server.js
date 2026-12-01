@@ -76,32 +76,51 @@ const RECV_WINDOW = "5000";
 // GLOBAL STATE
 // ======================================================
 
-let isScanning = false;
-let lastScanTime = null;
-let lastScanError = null;
-
-let marketCache = new Map();
-let instrumentCache = new Map();
-
-let signals = [];
-let proSignals = [];
-let aiIdeas = [];
-
-let subscriptions = [];
 
 let stats = {
   scans: 0,
+
   proSignals: 0,
   aiIdeas: 0,
+
   tradesOpened: 0,
   tradesSkipped: 0,
+
   aiErrors: 0,
-  apiErrors: 0
+  aiCalls: 0,
+  aiSuccess: 0,
+
+  apiErrors: 0,
+
+  diagnostics: {
+    symbolsScanned: 0,
+
+    bullishTrend: 0,
+    bearishTrend: 0,
+    neutralTrend: 0,
+
+    buyEntries: 0,
+    sellEntries: 0,
+    waitEntries: 0,
+
+    bullishBOS: 0,
+    bearishBOS: 0,
+    noBOS: 0,
+
+    technicalReady: 0,
+    technicalRejected: 0,
+
+    invalidLevels: 0,
+
+    proApproved: 0,
+    proRejected: 0,
+
+    aiIdeaTradable: 0,
+    aiIdeaRejected: 0,
+
+    analysisErrors: 0
+  }
 };
-
-// جلوگیری از معامله هم‌زمان دو موتور روی یک نماد
-const symbolLocks = new Set();
-
 // ======================================================
 // DATA STORAGE
 // ======================================================
