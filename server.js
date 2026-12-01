@@ -1809,7 +1809,8 @@ Return JSON only:
 
           temperature: 0,
 
-          max_tokens: 300,
+          max_tokens: 1000,
+reasoning_effort: "low",
 
           response_format: {
   type: "json_schema",
