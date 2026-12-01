@@ -1131,7 +1131,7 @@ async function callAI(prompt) {
           "Authorization": `Bearer ${GROQ_API_KEY}`
         },
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model: "openai/gpt-oss-120b",
           temperature: 0.1,
           max_tokens: 500,
           response_format: {
@@ -1207,6 +1207,8 @@ Confidence must be an integer from 0 to 100.
     };
   }
 }
+
+// =======================
 
 // ======================================================
 // AI PROMPT
