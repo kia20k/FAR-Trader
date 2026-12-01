@@ -1347,6 +1347,9 @@ async function reviewPro(analysis) {
     };
   }
 
+  // شمارش درخواست هوش مصنوعی
+  stats.aiCalls++;
+
   const ai = await callAI(
     buildAIPrompt(analysis)
   );
@@ -1360,9 +1363,19 @@ async function reviewPro(analysis) {
     };
   }
 
+  // پاسخ موفق هوش مصنوعی
+  stats.aiSuccess++;
+
   const approved =
     ai.decision === analysis.side &&
     ai.confidence >= 75;
+
+  // شمارش نتیجه موتور PRO
+  if (approved) {
+    stats.proApproved++;
+  } else {
+    stats.proRejected++;
+  }
 
   return {
     status: approved ? "APPROVED" : "REJECTED",
