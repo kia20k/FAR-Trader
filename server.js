@@ -2368,6 +2368,11 @@ async function runScan() {
   const startedAt = now();
 
   try {
+    // صفر کردن آمار تشخیصی برای اسکن جدید
+    for (const key of Object.keys(stats.diagnostics)) {
+      stats.diagnostics[key] = 0;
+    }
+
     const symbols = await getTopSymbols();
 
     signals = [];
@@ -2393,6 +2398,7 @@ async function runScan() {
             symbol,
             side: "WAIT",
             technicalReady: false,
+            rejectionReason: "SCAN_ERROR",
             error: error.message
           }))
         )
@@ -2409,13 +2415,27 @@ async function runScan() {
 
     await reconcileLedgers();
 
+    // گزارش تشخیصی همین اسکن
+    const diagnosticReport = {
+      ...stats.diagnostics,
+      aiErrors: stats.aiErrors
+    };
+
     return {
       ok: true,
+
       symbolsScanned: symbols.length,
+
       signals: signals.length,
+
       proSignals: proSignals.length,
+
       aiIdeas: aiIdeas.length,
+
+      diagnostics: diagnosticReport,
+
       durationMs: now() - startedAt,
+
       time: lastScanTime
     };
 
@@ -2428,7 +2448,11 @@ async function runScan() {
 
     return {
       ok: false,
-      error: error.message
+      error: error.message,
+      diagnostics: {
+        ...stats.diagnostics,
+        aiErrors: stats.aiErrors
+      }
     };
 
   } finally {
