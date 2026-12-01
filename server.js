@@ -1205,6 +1205,11 @@ function calculateTradeLevels({
 
 async function callAI(prompt) {
   if (!GROQ_API_KEY) {
+    stats.aiErrors++;
+    stats.diagnostics.aiErrors++;
+
+    console.error("AI ERROR: GROQ_API_KEY_MISSING");
+
     return {
       ok: false,
       error: "GROQ_API_KEY_MISSING"
@@ -1288,6 +1293,7 @@ Confidence must be an integer from 0 to 100.
 
   } catch (error) {
     stats.aiErrors++;
+    stats.diagnostics.aiErrors++;
 
     console.error("AI ERROR:", error.message);
 
@@ -1297,6 +1303,8 @@ Confidence must be an integer from 0 to 100.
     };
   }
 }
+
+
 
 // =======================
 
