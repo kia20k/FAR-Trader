@@ -1702,36 +1702,88 @@ const AI_SCHEMA = {
 };
 
 async function callAI(reviewType, payload) {
-
-  if (!process.env.GROQ_API_KEY) {
-    throw new Error("GROQ_NOT_CONFIGURED");
+  if (!GROQ_API_KEY) {
+    return {
+      ok: false,
+      error: "GROQ_NOT_CONFIGURED"
+    };
   }
 
-  const key =
-    `${reviewType}:` +
-    `${payload.symbol}:` +
-    `${payload.candleTime || 0}:` +
-    `${payload.side || "BOTH"}:` +
-    `${JSON.stringify(payload)}`;
+  const allowedDecisions =
+    reviewType === "PRO"
+      ? ["APPROVE", "REJECT"]
+      : ["BUY", "SELL", "WAIT"];
 
-  // Check cache before scan budget.
-  const cached = aiCache.get(key);
+  const cacheKey = crypto
+    .createHash("sha256")
+    .update(
+      reviewType +
+      JSON.stringify(payload)
+    )
+    .digest("hex");
+
+  // استفاده از پاسخ ذخیره‌شده
+  const cached = aiCache.get(cacheKey);
 
   if (
     cached &&
     Date.now() - cached.time < CFG.AI_CACHE_MS
   ) {
-    return cached.value;
+    return cached.data;
   }
 
+  // کنترل تعداد درخواست‌های واقعی AI
   if (
-    aiCallsThisScan >=
-    CFG.AI_MAX_CALLS_PER_SCAN
+    aiCallsThisScan >= CFG.AI_MAX_CALLS_PER_SCAN
   ) {
-    throw new Error("AI_SCAN_BUDGET_REACHED");
+    return {
+      ok: false,
+      error: "AI_BUDGET_EXHAUSTED"
+    };
   }
 
   aiCallsThisScan++;
+
+  const instruction =
+    reviewType === "PRO"
+      ? `
+You are a strict crypto futures risk reviewer.
+
+Review the technical trading candidate.
+
+Return APPROVE only when:
+- Trend and market structure agree.
+- Entry is not extended.
+- Stop loss is valid.
+- Risk and reward are reasonable.
+- No major warning exists.
+
+Otherwise return REJECT.
+
+Return JSON only:
+{
+  "decision": "APPROVE or REJECT",
+  "reason_fa": "دلیل کوتاه فارسی",
+  "risk_flags": []
+}
+`
+      : `
+You are a crypto futures opportunity analyst.
+
+Choose the best decision:
+BUY, SELL, or WAIT.
+
+Do not invent prices.
+Do not approve incomplete setups.
+Be conservative.
+
+Return JSON only:
+{
+  "decision": "BUY or SELL or WAIT",
+  "reason_fa": "دلیل کوتاه فارسی",
+  "risk_flags": []
+}
+`;
 
   const controller = new AbortController();
 
@@ -1740,136 +1792,170 @@ async function callAI(reviewType, payload) {
     CFG.GROQ_TIMEOUT
   );
 
-    const instruction =
-    reviewType === "PRO"
-
-      ? "You are a cautious market setup reviewer. Evaluate only the supplied technical facts. Never invent prices, indicators, chart facts or levels. Approve only when evidence is consistent, timely and risk is coherent. Any uncertainty means REJECT. Return a JSON object with exactly three fields: decision, reason_fa, risk_flags. The decision must be APPROVE or REJECT. reason_fa must be a Persian string. risk_flags must be an array of strings."
-
-      : "You are a cautious market idea classifier. Based only on supplied market facts and technical checks, choose BUY, SELL or WAIT. If there is no clear directional edge, choose WAIT. Never invent prices or levels. AI IDEA is not an order. The application separately enforces all technical and risk gates. Return a JSON object with exactly three fields: decision, reason_fa, risk_flags. The decision must be BUY, SELL or WAIT. reason_fa must be a Persian string. risk_flags must be an array of strings.";
-
-  const body = {
-    model: GROQ_MODEL,
-
-    messages: [
-      {
-        role: "system",
-        content: instruction
-      },
-      {
-        role: "user",
-        content: JSON.stringify(payload)
-      }
-    ],
-
-    response_format: {
-  type: "json_object"
-},
-    max_completion_tokens: 220,
-    temperature: 0
-  };
-
   try {
+    const response = await fetch(
+      GROQ_URL,
+      {
+        method: "POST",
 
-    const res = await fetch(GROQ_URL, {
-      method: "POST",
-      signal: controller.signal,
+        headers: {
+          "Authorization": `Bearer ${GROQ_API_KEY}`,
+          "Content-Type": "application/json"
+        },
 
-      headers: {
-        "Authorization":
-          `Bearer ${process.env.GROQ_API_KEY}`,
+        body: JSON.stringify({
+          model: GROQ_MODEL,
 
-        "Content-Type": "application/json"
-      },
+          temperature: 0,
 
-      body: JSON.stringify(body)
-    });
+          max_tokens: 300,
 
-    const raw = await res.text();
+          response_format: {
+            type: "json_object"
+          },
 
-    if (!res.ok) {
-      throw new Error(
-        `GROQ_HTTP_${res.status}: ${raw.slice(0, 250)}`
+          messages: [
+            {
+              role: "system",
+              content: instruction
+            },
+            {
+              role: "user",
+              content: JSON.stringify(payload)
+            }
+          ]
+        }),
+
+        signal: controller.signal
+      }
+    );
+
+    if (!response.ok) {
+      console.error(
+        "GROQ HTTP ERROR:",
+        response.status
       );
+
+      return {
+        ok: false,
+        error: `GROQ_HTTP_${response.status}`
+      };
     }
 
-    const response = JSON.parse(raw);
+    const raw = await response.json();
 
-    const message =
-      response.choices?.[0]?.message;
+    let content =
+      raw?.choices?.[0]?.message?.content;
 
-    if (!message) {
-      throw new Error("GROQ_EMPTY_OUTPUT");
+    // پشتیبانی از پاسخ متنی یا آرایه‌ای
+    if (Array.isArray(content)) {
+      content = content
+        .map(item => {
+          if (typeof item === "string") {
+            return item;
+          }
+
+          return item?.text || "";
+        })
+        .join("");
     }
 
-    if (message.refusal) {
-      throw new Error("GROQ_REFUSAL");
+    if (typeof content !== "string" || !content.trim()) {
+      return {
+        ok: false,
+        error: "GROQ_EMPTY_RESPONSE"
+      };
     }
 
-    if (
-      typeof message.content !== "string" ||
-      !message.content.trim()
-    ) {
-      throw new Error("GROQ_INVALID_OUTPUT");
+    // حذف علامت‌های احتمالی Markdown
+    content = content
+      .trim()
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/\s*```$/, "");
+
+    let parsed;
+
+    try {
+      parsed = JSON.parse(content);
+    } catch (error) {
+      console.error("GROQ JSON PARSE ERROR");
+
+      return {
+        ok: false,
+        error: "GROQ_INVALID_JSON"
+      };
     }
 
-    const parsed = JSON.parse(message.content);
+    const decision =
+      String(parsed.decision || "")
+        .trim()
+        .toUpperCase();
 
-    if (
-      !parsed ||
-      typeof parsed.reason_fa !== "string" ||
-      !Array.isArray(parsed.risk_flags)
-    ) {
-      throw new Error("GROQ_INVALID_SCHEMA");
+    if (!allowedDecisions.includes(decision)) {
+      return {
+        ok: false,
+        error: "GROQ_INVALID_DECISION"
+      };
     }
 
-    // Separate decision validation.
-    if (
-      reviewType === "PRO" &&
-      !["APPROVE", "REJECT"].includes(parsed.decision)
-    ) {
-      throw new Error("GROQ_INVALID_PRO_DECISION");
-    }
+    const reason =
+      typeof parsed.reason_fa === "string"
+        ? parsed.reason_fa.slice(0, 500)
+        : "";
 
-    if (
-      reviewType !== "PRO" &&
-      !["BUY", "SELL", "WAIT"].includes(parsed.decision)
-    ) {
-      throw new Error("GROQ_INVALID_IDEA_DECISION");
-    }
+    const riskFlags =
+      Array.isArray(parsed.risk_flags)
+        ? parsed.risk_flags
+            .filter(item => typeof item === "string")
+            .slice(0, 10)
+            .map(item => item.slice(0, 120))
+        : [];
 
-    const value = {
-      ...parsed,
-      reviewedAt: new Date().toISOString()
+    const result = {
+      ok: true,
+      decision,
+      reason_fa: reason,
+      risk_flags: riskFlags
     };
 
-    aiCache.set(key, {
+    // ذخیره پاسخ معتبر
+    aiCache.set(cacheKey, {
       time: Date.now(),
-      value
+      data: result
     });
 
-    if (aiCache.size > 500) {
-      const oldest = aiCache.keys().next().value;
-      aiCache.delete(oldest);
+    return result;
+
+  } catch (error) {
+
+    if (error.name === "AbortError") {
+      console.error("GROQ TIMEOUT");
+
+      return {
+        ok: false,
+        error: "GROQ_TIMEOUT"
+      };
     }
 
-    return value;
+    console.error(
+      "GROQ NETWORK ERROR:",
+      error.message
+    );
+
+    return {
+      ok: false,
+      error: "GROQ_NETWORK_ERROR"
+    };
 
   } finally {
+
     clearTimeout(timer);
+
   }
 }
 
-function safeNoAI(reason) {
-  return {
-    decision: "REJECT",
 
-    reason_fa:
-      reason ||
-      "بررسی هوش مصنوعی در دسترس نیست؛ سیگنال تأیید نشد",
-
-    risk_flags: ["AI_UNAVAILABLE"]
-  };
-}
 
 // ======================================================
 // PRO REVIEW
