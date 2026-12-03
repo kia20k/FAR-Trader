@@ -1,9 +1,8 @@
 // ======================================================
-// FAROGH TRADER PRO — STABLE RATE-LIMIT SAFE VERSION
-// Bybit USDT Linear Perpetual
+// FAROGH TRADER PRO — STABLE RATE-LIMIT SAFE
+// Bybit USDT Linear Perpetual — DEMO ONLY
 // 1H Trend | 15M Structure | 5M Closed Candle Entry
 // PRO + AI IDEA
-// DEMO ONLY — NO MAINNET FALLBACK
 // AUTO TRADING DISABLED
 // ======================================================
 
@@ -27,7 +26,6 @@ const PORT = Number(process.env.PORT || 3000);
 
 const BYBIT_BASE_URL = "https://api-demo.bybit.com";
 
-// معاملات عمداً غیرفعال هستند.
 const DEMO_TRADING = false;
 const AUTO_TRADING = false;
 
@@ -74,9 +72,12 @@ const RECV_WINDOW = "5000";
 
 const MIN_AI_CONFIDENCE = 75;
 
-// کنترل فشار درخواست‌های عمومی Bybit
-const BYBIT_MIN_REQUEST_GAP_MS = 250;
+// کنترل سراسری درخواست‌های عمومی Bybit
+const BYBIT_MIN_REQUEST_GAP_MS = 700;
 const BYBIT_MAX_RETRIES = 3;
+
+// پس از خطای 10006، همه درخواست‌ها موقتاً متوقف می‌شوند.
+const BYBIT_RATE_LIMIT_COOLDOWN_MS = 10000;
 
 const INSTRUMENT_CACHE_MS = 60 * 60 * 1000;
 
@@ -89,7 +90,14 @@ let isScanning = false;
 let lastScanTime = null;
 let lastScanError = null;
 
+let scanStartedAt = null;
+let scanDurationMs = 0;
+
+let scanTotalSymbols = 0;
+let scanCompletedSymbols = 0;
+
 const instrumentCache = new Map();
+const instrumentPromises = new Map();
 
 let signals = [];
 let proSignals = [];
@@ -97,16 +105,15 @@ let aiIdeas = [];
 
 let subscriptions = [];
 
-const symbolLocks = new Set();
-
 let scanTimer = null;
 
-let demoAccountVerifiedAt = 0;
-
-// صف سراسری درخواست‌های Bybit
+// صف سراسری Bybit
 let bybitQueue = Promise.resolve();
 
 let nextBybitRequestAt = 0;
+let bybitCooldownUntil = 0;
+
+let demoAccountVerifiedAt = 0;
 
 // ======================================================
 // STATISTICS
@@ -192,7 +199,6 @@ function loadJSON(file, fallback = []) {
     }
 
     const raw = fs.readFileSync(file, "utf8");
-
     const parsed = JSON.parse(raw);
 
     return Array.isArray(parsed)
@@ -329,11 +335,19 @@ async function fetchJSON(
     }
 
     if (!response.ok) {
-      throw new Error(
+      const error = new Error(
         `HTTP_${response.status}: ${String(
           data.retMsg || text
         ).slice(0, 200)}`
       );
+
+      error.status = response.status;
+
+      error.retryAfter = response.headers.get(
+        "retry-after"
+      );
+
+      throw error;
     }
 
     return data;
@@ -341,33 +355,6 @@ async function fetchJSON(
   } finally {
     clearTimeout(timer);
   }
-}
-
-// ======================================================
-// GLOBAL BYBIT REQUEST QUEUE
-// ======================================================
-
-function scheduleBybitRequest(task) {
-  const request = bybitQueue.then(async () => {
-    const waitTime = Math.max(
-      0,
-      nextBybitRequestAt - now()
-    );
-
-    if (waitTime > 0) {
-      await sleep(waitTime);
-    }
-
-    nextBybitRequestAt =
-      now() + BYBIT_MIN_REQUEST_GAP_MS;
-
-    return task();
-  });
-
-  // شکست یک درخواست نباید صف را متوقف کند.
-  bybitQueue = request.catch(() => {});
-
-  return request;
 }
 
 // ======================================================
@@ -399,8 +386,66 @@ function isRetryableError(error) {
   );
 }
 
+function getRetryDelay(error, attempt) {
+  if (
+    error?.retryAfter &&
+    Number.isFinite(Number(error.retryAfter))
+  ) {
+    return Math.max(
+      1000,
+      Number(error.retryAfter) * 1000
+    );
+  }
+
+  if (isRateLimitError(error)) {
+    return BYBIT_RATE_LIMIT_COOLDOWN_MS;
+  }
+
+  const base = 1500 * Math.pow(2, attempt);
+
+  const jitter = Math.floor(
+    Math.random() * 700
+  );
+
+  return base + jitter;
+}
+
 // ======================================================
-// BYBIT PUBLIC API — RATE LIMIT SAFE
+// GLOBAL BYBIT REQUEST QUEUE
+// ======================================================
+
+function scheduleBybitRequest(task) {
+  const request = bybitQueue.then(async () => {
+
+    const requiredTime = Math.max(
+      nextBybitRequestAt,
+      bybitCooldownUntil
+    );
+
+    const waitTime = Math.max(
+      0,
+      requiredTime - now()
+    );
+
+    if (waitTime > 0) {
+      await sleep(waitTime);
+    }
+
+    // فاصله درخواست از زمان شروع درخواست محاسبه می‌شود.
+    nextBybitRequestAt =
+      now() + BYBIT_MIN_REQUEST_GAP_MS;
+
+    return task();
+  });
+
+  // شکست درخواست نباید صف را متوقف کند.
+  bybitQueue = request.catch(() => {});
+
+  return request;
+}
+
+// ======================================================
+// BYBIT PUBLIC API
 // ======================================================
 
 async function bybitPublicGET(
@@ -434,9 +479,13 @@ async function bybitPublicGET(
       );
 
       if (result.retCode !== 0) {
-        throw new Error(
+        const error = new Error(
           `BYBIT_PUBLIC_ERROR_${result.retCode}: ${result.retMsg}`
         );
+
+        error.retCode = result.retCode;
+
+        throw error;
       }
 
       stats.diagnostics.bybitSuccess++;
@@ -446,6 +495,14 @@ async function bybitPublicGET(
     } catch (error) {
       lastError = error;
 
+      if (isRateLimitError(error)) {
+        // مکث سراسری برای تمام درخواست‌های بعدی
+        bybitCooldownUntil = Math.max(
+          bybitCooldownUntil,
+          now() + BYBIT_RATE_LIMIT_COOLDOWN_MS
+        );
+      }
+
       if (
         attempt < BYBIT_MAX_RETRIES &&
         isRetryableError(error)
@@ -454,15 +511,10 @@ async function bybitPublicGET(
           stats.diagnostics.rateLimitRetries++;
         }
 
-        // تأخیر افزایشی برای جلوگیری از فشار بیشتر
-        const baseDelay =
-          1200 * Math.pow(2, attempt);
-
-        const jitter =
-          Math.floor(Math.random() * 500);
-
-        const delay =
-          baseDelay + jitter;
+        const delay = getRetryDelay(
+          error,
+          attempt
+        );
 
         console.warn(
           "BYBIT RETRY:",
@@ -487,12 +539,14 @@ async function bybitPublicGET(
   stats.apiErrors++;
   stats.diagnostics.bybitErrors++;
 
-  throw lastError || new Error("BYBIT_REQUEST_FAILED");
+  throw lastError || new Error(
+    "BYBIT_REQUEST_FAILED"
+  );
 }
 
 // ======================================================
 // BYBIT PRIVATE API
-// فقط برای بررسی‌های آینده
+// غیرفعال برای معاملات
 // ======================================================
 
 function createBybitSignature(
@@ -516,7 +570,9 @@ async function bybitPrivateGET(
   params = {}
 ) {
   if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
+    throw new Error(
+      "BYBIT_API_CREDENTIALS_MISSING"
+    );
   }
 
   const timestamp = String(Date.now());
@@ -562,7 +618,9 @@ async function bybitPrivatePOST(
   body = {}
 ) {
   if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
+    throw new Error(
+      "BYBIT_API_CREDENTIALS_MISSING"
+    );
   }
 
   const timestamp = String(Date.now());
@@ -611,7 +669,9 @@ function assertDemoOnly() {
   if (
     BYBIT_BASE_URL !== "https://api-demo.bybit.com"
   ) {
-    throw new Error("SAFETY_ERROR_NON_DEMO_ENDPOINT");
+    throw new Error(
+      "SAFETY_ERROR_NON_DEMO_ENDPOINT"
+    );
   }
 
   if (!DEMO_TRADING) {
@@ -619,7 +679,9 @@ function assertDemoOnly() {
   }
 
   if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
+    throw new Error(
+      "BYBIT_API_CREDENTIALS_MISSING"
+    );
   }
 }
 
@@ -657,71 +719,94 @@ async function getTopSymbols() {
 }
 
 // ======================================================
-// GET INSTRUMENT INFORMATION — CACHED
+// GET INSTRUMENT INFORMATION
+// CACHE + IN-FLIGHT REQUEST CONTROL
 // ======================================================
 
 async function getInstrumentInfo(symbol) {
-  if (instrumentCache.has(symbol)) {
-    const cached = instrumentCache.get(symbol);
-
-    if (
-      now() - cached.time <
-      INSTRUMENT_CACHE_MS
-    ) {
-      return cached.data;
-    }
-  }
-
-  const result = await bybitPublicGET(
-    "/v5/market/instruments-info",
-    {
-      category: CATEGORY,
-      symbol
-    }
-  );
-
-  const item = result.list?.[0];
-
-  if (!item || item.status !== "Trading") {
-    throw new Error(`INVALID_INSTRUMENT_${symbol}`);
-  }
-
-  const lot = item.lotSizeFilter || {};
-  const price = item.priceFilter || {};
-
-  const info = {
-    symbol: item.symbol,
-    status: item.status,
-
-    tickSize: safeNumber(price.tickSize),
-
-    qtyStep: safeNumber(lot.qtyStep),
-
-    minOrderQty: safeNumber(lot.minOrderQty),
-
-    maxMktOrderQty: safeNumber(lot.maxMktOrderQty),
-
-    maxOrderQty: safeNumber(lot.maxOrderQty),
-
-    minNotionalValue: safeNumber(lot.minNotionalValue)
-  };
+  const cached = instrumentCache.get(symbol);
 
   if (
-    info.tickSize <= 0 ||
-    info.qtyStep <= 0 ||
-    info.minOrderQty <= 0
+    cached &&
+    now() - cached.time < INSTRUMENT_CACHE_MS
   ) {
-    throw new Error(
-      `INVALID_INSTRUMENT_FILTERS_${symbol}`
-    );
+    return cached.data;
   }
 
-  instrumentCache.set(symbol, {
-    time: now(),
-    data: info
-  });
+  // جلوگیری از درخواست تکراری برای یک نماد
+  if (instrumentPromises.has(symbol)) {
+    return instrumentPromises.get(symbol);
+  }
 
-  return info;
+  const promise = (async () => {
+    const result = await bybitPublicGET(
+      "/v5/market/instruments-info",
+      {
+        category: CATEGORY,
+        symbol
+      }
+    );
+
+    const item = result.list?.[0];
+
+    if (!item || item.status !== "Trading") {
+      throw new Error(
+        `INVALID_INSTRUMENT_${symbol}`
+      );
+    }
+
+    const lot = item.lotSizeFilter || {};
+    const price = item.priceFilter || {};
+
+    const info = {
+      symbol: item.symbol,
+      status: item.status,
+
+      tickSize: safeNumber(price.tickSize),
+
+      qtyStep: safeNumber(lot.qtyStep),
+
+      minOrderQty: safeNumber(lot.minOrderQty),
+
+      maxMktOrderQty: safeNumber(
+        lot.maxMktOrderQty
+      ),
+
+      maxOrderQty: safeNumber(
+        lot.maxOrderQty
+      ),
+
+      minNotionalValue: safeNumber(
+        lot.minNotionalValue
+      )
+    };
+
+    if (
+      info.tickSize <= 0 ||
+      info.qtyStep <= 0 ||
+      info.minOrderQty <= 0
+    ) {
+      throw new Error(
+        `INVALID_INSTRUMENT_FILTERS_${symbol}`
+      );
+    }
+
+    instrumentCache.set(symbol, {
+      time: now(),
+      data: info
+    });
+
+    return info;
+  })();
+
+  instrumentPromises.set(symbol, promise);
+
+  try {
+    return await promise;
+
+  } finally {
+    instrumentPromises.delete(symbol);
+  }
 }
 
 // ======================================================
@@ -804,8 +889,10 @@ function ema(values, period) {
   const result = [];
 
   let previous =
-    values.slice(0, period).reduce((a, b) => a + b, 0) /
-    period;
+    values.slice(0, period).reduce(
+      (a, b) => a + b,
+      0
+    ) / period;
 
   result.push(previous);
 
@@ -899,9 +986,13 @@ function calculateATR(candles, period = 14) {
     const range = Math.max(
       current.high - current.low,
 
-      Math.abs(current.high - previous.close),
+      Math.abs(
+        current.high - previous.close
+      ),
 
-      Math.abs(current.low - previous.close)
+      Math.abs(
+        current.low - previous.close
+      )
     );
 
     ranges.push(range);
@@ -1360,20 +1451,30 @@ async function analyzeSymbol(symbol) {
   d.symbolsScanned++;
 
   try {
-    const [
-      candles1H,
-      candles15M,
-      candles5M,
-      instrument
-    ] = await Promise.all([
-      getKlines(symbol, "60", 200),
+    // درخواست‌ها عمداً ترتیبی هستند.
+    // صف سراسری نیز فاصله درخواست‌ها را کنترل می‌کند.
 
-      getKlines(symbol, "15", 200),
+    const candles1H = await getKlines(
+      symbol,
+      "60",
+      200
+    );
 
-      getKlines(symbol, "5", 200),
+    const candles15M = await getKlines(
+      symbol,
+      "15",
+      200
+    );
 
-      getInstrumentInfo(symbol)
-    ]);
+    const candles5M = await getKlines(
+      symbol,
+      "5",
+      200
+    );
+
+    const instrument = await getInstrumentInfo(
+      symbol
+    );
 
     const trend = analyzeTrend1H(candles1H);
 
@@ -1525,6 +1626,12 @@ async function analyzeSymbol(symbol) {
   } catch (error) {
     d.analysisErrors++;
 
+    console.error(
+      "ANALYSIS ERROR:",
+      symbol,
+      error.message
+    );
+
     return {
       symbol,
 
@@ -1635,12 +1742,16 @@ Confidence must be an integer from 0 to 100.
       decision,
 
       confidence: clamp(
-        Math.round(safeNumber(parsed.confidence)),
+        Math.round(
+          safeNumber(parsed.confidence)
+        ),
         0,
         100
       ),
 
-      reason: String(parsed.reason || "").slice(0, 500)
+      reason: String(
+        parsed.reason || ""
+      ).slice(0, 500)
     };
 
   } catch (error) {
@@ -1907,7 +2018,9 @@ async function verifyDemoAccount() {
     !Array.isArray(result.list) ||
     result.list.length === 0
   ) {
-    throw new Error("DEMO_ACCOUNT_VALIDATION_FAILED");
+    throw new Error(
+      "DEMO_ACCOUNT_VALIDATION_FAILED"
+    );
   }
 
   demoAccountVerifiedAt = now();
@@ -2146,7 +2259,9 @@ async function setSymbolLeverage(symbol, leverage) {
     return true;
 
   } catch (error) {
-    if (String(error.message).includes("110043")) {
+    if (
+      String(error.message).includes("110043")
+    ) {
       return true;
     }
 
@@ -2156,7 +2271,7 @@ async function setSymbolLeverage(symbol, leverage) {
 
 // ======================================================
 // PLACE DEMO ORDER
-// عمداً در این نسخه غیرفعال است.
+// عمداً غیرفعال است.
 // ======================================================
 
 async function placeDemoOrder(engine, analysis) {
@@ -2235,7 +2350,10 @@ async function reconcileLedgers() {
     saveLedgers();
 
   } catch (error) {
-    console.error("RECONCILIATION ERROR:", error.message);
+    console.error(
+      "RECONCILIATION ERROR:",
+      error.message
+    );
   }
 }
 
@@ -2430,6 +2548,7 @@ function resetDiagnostics() {
 
 // ======================================================
 // MAIN SCANNER
+// ترتیبی و بدون هم‌زمانی نمادها
 // ======================================================
 
 async function runScan() {
@@ -2444,55 +2563,71 @@ async function runScan() {
 
   const startedAt = now();
 
+  scanStartedAt = new Date(
+    startedAt
+  ).toISOString();
+
+  scanDurationMs = 0;
+
+  scanTotalSymbols = 0;
+  scanCompletedSymbols = 0;
+
   resetDiagnostics();
 
+  signals = [];
+  proSignals = [];
+  aiIdeas = [];
+
   try {
+    console.log("SCAN STARTED");
+
     const symbols = await getTopSymbols();
 
-    signals = [];
-    proSignals = [];
-    aiIdeas = [];
+    scanTotalSymbols = symbols.length;
 
-    // دسته‌های کوچک برای کنترل فشار پردازشی
-    const batchSize = 3;
+    console.log(
+      "SYMBOLS SELECTED:",
+      symbols.length
+    );
 
-    for (
-      let i = 0;
-      i < symbols.length;
-      i += batchSize
-    ) {
-      const batch = symbols.slice(
-        i,
-        i + batchSize
+    // هر نماد پس از اتمام نماد قبلی پردازش می‌شود.
+    for (const symbol of symbols) {
+      try {
+        const result = await scanOneSymbol(symbol);
+
+        signals.push(result);
+
+      } catch (error) {
+        stats.diagnostics.analysisErrors++;
+
+        console.error(
+          "SYMBOL SCAN ERROR:",
+          symbol,
+          error.message
+        );
+
+        signals.push({
+          symbol,
+
+          side: "WAIT",
+
+          technicalReady: false,
+
+          rejectionReason: "SCAN_ERROR",
+
+          error: error.message
+        });
+
+      } finally {
+        scanCompletedSymbols++;
+      }
+
+      console.log(
+        "SCAN PROGRESS:",
+        scanCompletedSymbols,
+        "/",
+        scanTotalSymbols
       );
-
-      const results = await Promise.all(
-        batch.map(symbol =>
-          scanOneSymbol(symbol).catch(error => {
-            stats.diagnostics.analysisErrors++;
-
-            console.error(
-              "SYMBOL SCAN ERROR:",
-              symbol,
-              error.message
-            );
-
-            return {
-              symbol,
-
-              side: "WAIT",
-
-              technicalReady: false,
-
-              rejectionReason: "SCAN_ERROR",
-
-              error: error.message
-            };
-          })
-        )
-      );
-
-      signals.push(...results);
     }
 
     stats.scans++;
@@ -2503,10 +2638,20 @@ async function runScan() {
 
     await reconcileLedgers();
 
+    scanDurationMs = now() - startedAt;
+
+    console.log(
+      "SCAN COMPLETED:",
+      scanDurationMs,
+      "ms"
+    );
+
     return {
       ok: true,
 
-      symbolsScanned: symbols.length,
+      symbolsScanned: scanCompletedSymbols,
+
+      totalSymbols: scanTotalSymbols,
 
       signals: signals.length,
 
@@ -2518,7 +2663,7 @@ async function runScan() {
         ...stats.diagnostics
       },
 
-      durationMs: now() - startedAt,
+      durationMs: scanDurationMs,
 
       time: lastScanTime
     };
@@ -2528,7 +2673,12 @@ async function runScan() {
 
     stats.diagnostics.scanErrors++;
 
-    console.error("SCAN ERROR:", error.message);
+    scanDurationMs = now() - startedAt;
+
+    console.error(
+      "SCAN ERROR:",
+      error.message
+    );
 
     return {
       ok: false,
@@ -2537,7 +2687,9 @@ async function runScan() {
 
       diagnostics: {
         ...stats.diagnostics
-      }
+      },
+
+      durationMs: scanDurationMs
     };
 
   } finally {
@@ -2547,33 +2699,53 @@ async function runScan() {
 
 // ======================================================
 // AUTO SCAN TIMER
+// 60 ثانیه پس از پایان اسکن قبلی
 // ======================================================
 
-function startScanner() {
+function scheduleNextScan() {
   if (scanTimer) {
-    clearInterval(scanTimer);
+    clearTimeout(scanTimer);
   }
 
-  runScan().catch(error => {
-    console.error("INITIAL SCAN ERROR:", error.message);
-  });
+  scanTimer = setTimeout(async () => {
+    try {
+      await runScan();
 
-  scanTimer = setInterval(() => {
-    if (isScanning) {
-      console.log(
-        "SCAN SKIPPED — PREVIOUS SCAN STILL RUNNING"
+    } catch (error) {
+      console.error(
+        "SCHEDULED SCAN ERROR:",
+        error.message
       );
 
-      return;
+    } finally {
+      scheduleNextScan();
     }
 
-    runScan().catch(error => {
-      console.error("SCHEDULED SCAN ERROR:", error.message);
-    });
-
   }, SCAN_INTERVAL_MS);
+}
 
-  console.log("SCANNER STARTED — 60 SECOND INTERVAL");
+async function startScanner() {
+  if (scanTimer) {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+  }
+
+  console.log(
+    "SCANNER STARTED — 60 SECONDS AFTER EACH SCAN"
+  );
+
+  try {
+    await runScan();
+
+  } catch (error) {
+    console.error(
+      "INITIAL SCAN ERROR:",
+      error.message
+    );
+
+  } finally {
+    scheduleNextScan();
+  }
 }
 
 // ======================================================
@@ -2608,11 +2780,40 @@ app.get("/api/status", (req, res) => {
   res.json({
     ok: true,
 
-    status: isScanning ? "SCANNING" : "ONLINE",
+    status: isScanning
+      ? "SCANNING"
+      : "ONLINE",
 
     lastScanTime,
 
     lastScanError,
+
+    scanProgress: {
+      startedAt: scanStartedAt,
+
+      completedSymbols: scanCompletedSymbols,
+
+      totalSymbols: scanTotalSymbols,
+
+      percentage:
+        scanTotalSymbols > 0
+          ? round(
+              (
+                scanCompletedSymbols /
+                scanTotalSymbols
+              ) * 100,
+              2
+            )
+          : 0,
+
+      durationMs: isScanning
+        ? now() - (
+            scanStartedAt
+              ? new Date(scanStartedAt).getTime()
+              : now()
+          )
+        : scanDurationMs
+    },
 
     autoTrading: isAutoTradingEnabled(),
 
@@ -2625,11 +2826,26 @@ app.get("/api/status", (req, res) => {
     stats,
 
     rateLimit: {
-      minimumRequestGapMs: BYBIT_MIN_REQUEST_GAP_MS,
+      minimumRequestGapMs:
+        BYBIT_MIN_REQUEST_GAP_MS,
 
-      maximumRetries: BYBIT_MAX_RETRIES,
+      cooldownMs:
+        BYBIT_RATE_LIMIT_COOLDOWN_MS,
 
-      instrumentCacheEntries: instrumentCache.size
+      maximumRetries:
+        BYBIT_MAX_RETRIES,
+
+      instrumentCacheEntries:
+        instrumentCache.size,
+
+      pendingInstrumentRequests:
+        instrumentPromises.size,
+
+      cooldownRemainingMs:
+        Math.max(
+          0,
+          bybitCooldownUntil - now()
+        )
     }
   });
 });
@@ -2674,6 +2890,13 @@ app.get("/api/ai-ideas", (req, res) => {
 
 app.get("/api/scan", async (req, res) => {
   try {
+    if (isScanning) {
+      return res.status(409).json({
+        ok: false,
+        status: "SCAN_ALREADY_RUNNING"
+      });
+    }
+
     const result = await runScan();
 
     res.json(result);
@@ -2864,13 +3087,30 @@ app.listen(PORT, () => {
 
   console.log("LEVERAGE:", ENGINES.PRO.leverage);
 
-  console.log("BYBIT REQUEST GAP:", BYBIT_MIN_REQUEST_GAP_MS);
+  console.log(
+    "BYBIT REQUEST GAP:",
+    BYBIT_MIN_REQUEST_GAP_MS
+  );
 
-  console.log("BYBIT MAX RETRIES:", BYBIT_MAX_RETRIES);
+  console.log(
+    "BYBIT COOLDOWN:",
+    BYBIT_RATE_LIMIT_COOLDOWN_MS
+  );
 
-  console.log("AUTO TRADING:", isAutoTradingEnabled());
+  console.log(
+    "BYBIT MAX RETRIES:",
+    BYBIT_MAX_RETRIES
+  );
 
-  console.log("DEMO TRADING:", DEMO_TRADING);
+  console.log(
+    "AUTO TRADING:",
+    isAutoTradingEnabled()
+  );
+
+  console.log(
+    "DEMO TRADING:",
+    DEMO_TRADING
+  );
 
   startScanner();
 });
