@@ -65,6 +65,15 @@ const FIXED_SYMBOLS = [
   "XRPUSDT"
 ];
 
+// حذف چند نماد شناخته‌شده غیررمزارزی/توکنیزه‌شده.
+// این فهرست جایگزین بررسی مشخصات قرارداد نیست.
+const EXCLUDED_SYMBOLS = new Set([
+  "SOXLUSDT",
+  "XAUUSDT",
+  "NVDAUSDT",
+  "MSTRUSDT"
+]);
+
 const AI_TIMEOUT_MS = 15000;
 const BYBIT_TIMEOUT_MS = 12000;
 
@@ -72,14 +81,17 @@ const RECV_WINDOW = "5000";
 
 const MIN_AI_CONFIDENCE = 75;
 
-// کنترل سراسری درخواست‌های عمومی Bybit
 const BYBIT_MIN_REQUEST_GAP_MS = 700;
 const BYBIT_MAX_RETRIES = 3;
-
-// پس از خطای 10006، همه درخواست‌ها موقتاً متوقف می‌شوند.
 const BYBIT_RATE_LIMIT_COOLDOWN_MS = 10000;
 
 const INSTRUMENT_CACHE_MS = 60 * 60 * 1000;
+
+// حداکثر سن BOS بر حسب کندل بسته‌شده ۱۵ دقیقه‌ای
+const BOS_LOOKBACK_CANDLES = 4;
+
+// حداکثر فاصله Swing تا کندل شکست
+const BOS_MAX_SWING_AGE = 40;
 
 // ======================================================
 // GLOBAL STATE
@@ -99,6 +111,10 @@ let scanCompletedSymbols = 0;
 const instrumentCache = new Map();
 const instrumentPromises = new Map();
 
+let instrumentUniverseCache = null;
+let instrumentUniverseCacheTime = 0;
+let instrumentUniversePromise = null;
+
 let signals = [];
 let proSignals = [];
 let aiIdeas = [];
@@ -107,7 +123,6 @@ let subscriptions = [];
 
 let scanTimer = null;
 
-// صف سراسری Bybit
 let bybitQueue = Promise.resolve();
 
 let nextBybitRequestAt = 0;
@@ -431,14 +446,12 @@ function scheduleBybitRequest(task) {
       await sleep(waitTime);
     }
 
-    // فاصله درخواست از زمان شروع درخواست محاسبه می‌شود.
     nextBybitRequestAt =
       now() + BYBIT_MIN_REQUEST_GAP_MS;
 
     return task();
   });
 
-  // شکست درخواست نباید صف را متوقف کند.
   bybitQueue = request.catch(() => {});
 
   return request;
@@ -496,7 +509,6 @@ async function bybitPublicGET(
       lastError = error;
 
       if (isRateLimitError(error)) {
-        // مکث سراسری برای تمام درخواست‌های بعدی
         bybitCooldownUntil = Math.max(
           bybitCooldownUntil,
           now() + BYBIT_RATE_LIMIT_COOLDOWN_MS
@@ -686,10 +698,196 @@ function assertDemoOnly() {
 }
 
 // ======================================================
+// VALIDATE LINEAR PERPETUAL INSTRUMENT
+// ======================================================
+
+function isValidLinearPerpetual(item) {
+  if (!item) return false;
+
+  if (item.status !== "Trading") return false;
+
+  if (item.contractType !== "LinearPerpetual") {
+    return false;
+  }
+
+  if (item.quoteCoin !== "USDT") return false;
+
+  if (item.settleCoin !== "USDT") return false;
+
+  if (
+    typeof item.symbol !== "string" ||
+    !item.symbol.endsWith("USDT")
+  ) {
+    return false;
+  }
+
+  if (EXCLUDED_SYMBOLS.has(item.symbol)) {
+    return false;
+  }
+
+  return true;
+}
+
+// ======================================================
+// LOAD ALL VALID INSTRUMENTS
+// PAGINATION + CACHE
+// ======================================================
+
+async function getInstrumentUniverse() {
+  if (
+    instrumentUniverseCache &&
+    now() - instrumentUniverseCacheTime <
+      INSTRUMENT_CACHE_MS
+  ) {
+    return instrumentUniverseCache;
+  }
+
+  if (instrumentUniversePromise) {
+    return instrumentUniversePromise;
+  }
+
+  instrumentUniversePromise = (async () => {
+    const map = new Map();
+
+    let cursor = "";
+    let pageCount = 0;
+
+    const seenCursors = new Set();
+
+    do {
+      const params = {
+        category: CATEGORY,
+        limit: "1000"
+      };
+
+      if (cursor) {
+        params.cursor = cursor;
+      }
+
+      const result = await bybitPublicGET(
+        "/v5/market/instruments-info",
+        params
+      );
+
+      const list = result.list || [];
+
+      for (const item of list) {
+        if (!isValidLinearPerpetual(item)) {
+          continue;
+        }
+
+        const lot = item.lotSizeFilter || {};
+        const price = item.priceFilter || {};
+
+        const info = {
+          symbol: item.symbol,
+          status: item.status,
+
+          contractType: item.contractType,
+
+          baseCoin: item.baseCoin,
+          quoteCoin: item.quoteCoin,
+          settleCoin: item.settleCoin,
+
+          tickSize: safeNumber(price.tickSize),
+
+          qtyStep: safeNumber(lot.qtyStep),
+
+          minOrderQty: safeNumber(lot.minOrderQty),
+
+          maxMktOrderQty: safeNumber(
+            lot.maxMktOrderQty
+          ),
+
+          maxOrderQty: safeNumber(
+            lot.maxOrderQty
+          ),
+
+          minNotionalValue: safeNumber(
+            lot.minNotionalValue
+          )
+        };
+
+        if (
+          info.tickSize <= 0 ||
+          info.qtyStep <= 0 ||
+          info.minOrderQty <= 0
+        ) {
+          continue;
+        }
+
+        map.set(item.symbol, info);
+      }
+
+      pageCount++;
+
+      const nextCursor = result.nextPageCursor || "";
+
+      if (
+        nextCursor &&
+        seenCursors.has(nextCursor)
+      ) {
+        throw new Error(
+          "BYBIT_INSTRUMENT_CURSOR_LOOP"
+        );
+      }
+
+      if (nextCursor) {
+        seenCursors.add(nextCursor);
+      }
+
+      cursor = nextCursor;
+
+      if (pageCount >= 10 && cursor) {
+        throw new Error(
+          "BYBIT_INSTRUMENT_PAGINATION_LIMIT"
+        );
+      }
+
+    } while (cursor);
+
+    if (map.size === 0) {
+      throw new Error(
+        "NO_VALID_LINEAR_PERPETUAL_INSTRUMENTS"
+      );
+    }
+
+    instrumentUniverseCache = map;
+    instrumentUniverseCacheTime = now();
+
+    instrumentCache.clear();
+
+    for (const [symbol, info] of map.entries()) {
+      instrumentCache.set(symbol, {
+        time: now(),
+        data: info
+      });
+    }
+
+    console.log(
+      "VALID LINEAR PERPETUAL INSTRUMENTS:",
+      map.size
+    );
+
+    return map;
+  })();
+
+  try {
+    return await instrumentUniversePromise;
+
+  } finally {
+    instrumentUniversePromise = null;
+  }
+}
+
+// ======================================================
 // GET TOP 50 SYMBOLS BY TURNOVER
+// ONLY VALID USDT LINEAR PERPETUALS
 // ======================================================
 
 async function getTopSymbols() {
+  const universe = await getInstrumentUniverse();
+
   const result = await bybitPublicGET(
     "/v5/market/tickers",
     {
@@ -700,11 +898,13 @@ async function getTopSymbols() {
   const list = result.list || [];
 
   const valid = list
-    .filter(item =>
-      typeof item.symbol === "string" &&
-      item.symbol.endsWith("USDT") &&
-      safeNumber(item.turnover24h) > 0
-    )
+    .filter(item => {
+      return (
+        typeof item.symbol === "string" &&
+        universe.has(item.symbol) &&
+        safeNumber(item.turnover24h) > 0
+      );
+    })
     .sort((a, b) =>
       safeNumber(b.turnover24h) -
       safeNumber(a.turnover24h)
@@ -712,8 +912,12 @@ async function getTopSymbols() {
     .slice(0, 50)
     .map(item => item.symbol);
 
+  const fixed = FIXED_SYMBOLS.filter(
+    symbol => universe.has(symbol)
+  );
+
   return [...new Set([
-    ...FIXED_SYMBOLS,
+    ...fixed,
     ...valid
   ])];
 }
@@ -733,61 +937,18 @@ async function getInstrumentInfo(symbol) {
     return cached.data;
   }
 
-  // جلوگیری از درخواست تکراری برای یک نماد
   if (instrumentPromises.has(symbol)) {
     return instrumentPromises.get(symbol);
   }
 
   const promise = (async () => {
-    const result = await bybitPublicGET(
-      "/v5/market/instruments-info",
-      {
-        category: CATEGORY,
-        symbol
-      }
-    );
+    const universe = await getInstrumentUniverse();
 
-    const item = result.list?.[0];
+    const info = universe.get(symbol);
 
-    if (!item || item.status !== "Trading") {
+    if (!info) {
       throw new Error(
-        `INVALID_INSTRUMENT_${symbol}`
-      );
-    }
-
-    const lot = item.lotSizeFilter || {};
-    const price = item.priceFilter || {};
-
-    const info = {
-      symbol: item.symbol,
-      status: item.status,
-
-      tickSize: safeNumber(price.tickSize),
-
-      qtyStep: safeNumber(lot.qtyStep),
-
-      minOrderQty: safeNumber(lot.minOrderQty),
-
-      maxMktOrderQty: safeNumber(
-        lot.maxMktOrderQty
-      ),
-
-      maxOrderQty: safeNumber(
-        lot.maxOrderQty
-      ),
-
-      minNotionalValue: safeNumber(
-        lot.minNotionalValue
-      )
-    };
-
-    if (
-      info.tickSize <= 0 ||
-      info.qtyStep <= 0 ||
-      info.minOrderQty <= 0
-    ) {
-      throw new Error(
-        `INVALID_INSTRUMENT_FILTERS_${symbol}`
+        `INVALID_OR_UNSUPPORTED_INSTRUMENT_${symbol}`
       );
     }
 
@@ -1149,7 +1310,37 @@ function analyzeTrend1H(candles) {
 }
 
 // ======================================================
-// 15M STRUCTURE / BOS
+// FIND MOST RECENT CONFIRMED SWING BEFORE INDEX
+// ======================================================
+
+function findConfirmedSwingBefore(
+  candles,
+  breakoutIndex,
+  type
+) {
+  // فقط کندل‌های قبل از کندل شکست بررسی می‌شوند.
+  // بنابراین اطلاعات آینده وارد تشخیص BOS نمی‌شود.
+
+  const prefix = candles.slice(0, breakoutIndex);
+
+  if (prefix.length < 10) {
+    return null;
+  }
+
+  const swings =
+    type === "HIGH"
+      ? findSwingHighs(prefix, 2, 2)
+      : findSwingLows(prefix, 2, 2);
+
+  const candidates = swings.filter(swing =>
+    breakoutIndex - swing.index <= BOS_MAX_SWING_AGE
+  );
+
+  return candidates.at(-1) || null;
+}
+
+// ======================================================
+// 15M STRUCTURE / RECENT CONFIRMED BOS
 // ======================================================
 
 function analyzeStructure15M(candles) {
@@ -1178,29 +1369,93 @@ function analyzeStructure15M(candles) {
     ...recent.map(c => c.high)
   );
 
-  const lastCandle = candles.at(-1);
-  const previousCandle = candles.at(-2);
+  let bullishBOS = false;
+  let bearishBOS = false;
 
-  const bullishBOS =
-    lastHigh > 0 &&
-    lastCandle.close > lastHigh &&
-    previousCandle.close <= lastHigh;
+  let bosLevel = 0;
+  let bosTime = null;
+  let bosAgeCandles = null;
 
-  const bearishBOS =
-    lastLow > 0 &&
-    lastCandle.close < lastLow &&
-    previousCandle.close >= lastLow;
+  let bosSwingTime = null;
+
+  const startIndex = Math.max(
+    1,
+    candles.length - BOS_LOOKBACK_CANDLES
+  );
+
+  // فقط چهار کندل بسته‌شده اخیر بررسی می‌شوند.
+  for (
+    let i = startIndex;
+    i < candles.length;
+    i++
+  ) {
+    const breakoutCandle = candles[i];
+    const previousCandle = candles[i - 1];
+
+    const confirmedHigh =
+      findConfirmedSwingBefore(
+        candles,
+        i,
+        "HIGH"
+      );
+
+    const confirmedLow =
+      findConfirmedSwingBefore(
+        candles,
+        i,
+        "LOW"
+      );
+
+    const bullishBreak =
+      confirmedHigh &&
+      previousCandle.close <= confirmedHigh.price &&
+      breakoutCandle.close > confirmedHigh.price;
+
+    const bearishBreak =
+      confirmedLow &&
+      previousCandle.close >= confirmedLow.price &&
+      breakoutCandle.close < confirmedLow.price;
+
+    if (bullishBreak) {
+      bullishBOS = true;
+      bearishBOS = false;
+
+      bosLevel = confirmedHigh.price;
+      bosTime = breakoutCandle.time;
+
+      bosSwingTime =
+        candles[confirmedHigh.index].time;
+
+      bosAgeCandles =
+        candles.length - 1 - i;
+    }
+
+    if (bearishBreak) {
+      bearishBOS = true;
+      bullishBOS = false;
+
+      bosLevel = confirmedLow.price;
+      bosTime = breakoutCandle.time;
+
+      bosSwingTime =
+        candles[confirmedLow.index].time;
+
+      bosAgeCandles =
+        candles.length - 1 - i;
+    }
+  }
 
   let structure = "NEUTRAL";
 
   if (bullishBOS) {
     structure = "BULLISH_BOS";
+
   } else if (bearishBOS) {
     structure = "BEARISH_BOS";
   }
 
   return {
-    price: lastCandle.close,
+    price: candles.at(-1).close,
 
     structure,
 
@@ -1216,7 +1471,12 @@ function analyzeStructure15M(candles) {
     previousHigh,
     previousLow,
 
-    candleTime: lastCandle.time
+    bosLevel,
+    bosTime,
+    bosSwingTime,
+    bosAgeCandles,
+
+    candleTime: candles.at(-1).time
   };
 }
 
@@ -1451,9 +1711,6 @@ async function analyzeSymbol(symbol) {
   d.symbolsScanned++;
 
   try {
-    // درخواست‌ها عمداً ترتیبی هستند.
-    // صف سراسری نیز فاصله درخواست‌ها را کنترل می‌کند.
-
     const candles1H = await getKlines(
       symbol,
       "60",
@@ -1782,6 +2039,10 @@ function buildAIPrompt(analysis) {
     trend1H: analysis.trend,
 
     structure15M: analysis.structure,
+
+    bosLevel: analysis.structureData?.bosLevel,
+
+    bosAgeCandles: analysis.structureData?.bosAgeCandles,
 
     rsi5M: analysis.entryData?.rsi,
 
@@ -2590,7 +2851,6 @@ async function runScan() {
       symbols.length
     );
 
-    // هر نماد پس از اتمام نماد قبلی پردازش می‌شود.
     for (const symbol of symbols) {
       try {
         const result = await scanOneSymbol(symbol);
@@ -2837,6 +3097,11 @@ app.get("/api/status", (req, res) => {
 
       instrumentCacheEntries:
         instrumentCache.size,
+
+      instrumentUniverseEntries:
+        instrumentUniverseCache
+          ? instrumentUniverseCache.size
+          : 0,
 
       pendingInstrumentRequests:
         instrumentPromises.size,
