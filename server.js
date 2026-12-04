@@ -1,9 +1,9 @@
 // ======================================================
-// FAROGH TRADER PRO — STABLE STRICT FILTER
-// Bybit USDT Linear Perpetual — DEMO ONLY
+// FAROGH TRADER PRO — STABLE STRICT FILTER FIXED
+// Bybit USDT Linear Perpetual — PUBLIC MARKET DATA
 // 1H Trend | 15M Structure | 5M Closed Candle Entry
 // PRO + AI IDEA
-// AUTO TRADING DISABLED
+// AUTO TRADING PERMANENTLY DISABLED
 // ======================================================
 
 "use strict";
@@ -19,7 +19,7 @@ const app = express();
 app.disable("x-powered-by");
 
 // ======================================================
-// CORS CONFIGURATION — GITHUB PAGES
+// CORS
 // ======================================================
 
 const ALLOWED_ORIGINS = [
@@ -144,7 +144,6 @@ const RECV_WINDOW = "5000";
 
 const MIN_AI_CONFIDENCE = 75;
 
-// Increased to reduce Bybit rate-limit errors.
 const BYBIT_MIN_REQUEST_GAP_MS = 1200;
 const BYBIT_MAX_RETRIES = 3;
 const BYBIT_RATE_LIMIT_COOLDOWN_MS = 30000;
@@ -198,25 +197,12 @@ let bybitQueue = Promise.resolve();
 let nextBybitRequestAt = 0;
 let bybitCooldownUntil = 0;
 
-let demoAccountVerifiedAt = 0;
-
 // ======================================================
 // STATISTICS
 // ======================================================
 
-let stats = {
-  scans: 0,
-
-  proSignals: 0,
-  aiIdeas: 0,
-
-  tradesOpened: 0,
-  tradesSkipped: 0,
-
-  aiErrors: 0,
-  apiErrors: 0,
-
-  diagnostics: {
+function createDiagnostics() {
+  return {
     symbolsScanned: 0,
 
     bullishTrend: 0,
@@ -237,6 +223,13 @@ let stats = {
     invalidLevels: 0,
     marketFilterRejected: 0,
 
+    noValidEntry: 0,
+    trendMismatch: 0,
+    bosNotConfirmed: 0,
+    invalidAtr: 0,
+    invalidLevelsReason: 0,
+    marketRoomRejected: 0,
+
     aiCalls: 0,
     aiSuccess: 0,
     aiErrors: 0,
@@ -255,7 +248,22 @@ let stats = {
     rateLimitRetries: 0,
 
     scanErrors: 0
-  }
+  };
+}
+
+let stats = {
+  scans: 0,
+
+  proSignals: 0,
+  aiIdeas: 0,
+
+  tradesOpened: 0,
+  tradesSkipped: 0,
+
+  aiErrors: 0,
+  apiErrors: 0,
+
+  diagnostics: createDiagnostics()
 };
 
 // ======================================================
@@ -350,7 +358,6 @@ function saveSubscriptions() {
 
 function getEngineLedger(engine) {
   if (engine === "PRO") return proLedger;
-
   if (engine === "AI_IDEA") return aiLedger;
 
   throw new Error("INVALID_ENGINE");
@@ -403,21 +410,23 @@ function isValidSide(side) {
   return side === "BUY" || side === "SELL";
 }
 
-function isAutoTradingEnabled() {
-  return (
-    DEMO_TRADING === true &&
-    AUTO_TRADING === true &&
-    BYBIT_BASE_URL === "https://api-demo.bybit.com" &&
-    Boolean(BYBIT_API_KEY) &&
-    Boolean(BYBIT_API_SECRET)
-  );
-}
-
 function isValidPrice(value) {
   return (
     Number.isFinite(Number(value)) &&
     Number(value) > 0
   );
+}
+
+// ======================================================
+// AUTO TRADING SAFETY
+// ======================================================
+
+function isAutoTradingEnabled() {
+  return false;
+}
+
+function assertDemoOnly() {
+  throw new Error("TRADING_DISABLED_PERMANENTLY");
 }
 
 // ======================================================
@@ -656,247 +665,7 @@ async function bybitPublicGET(endpoint, params = {}) {
 }
 
 // ======================================================
-// BYBIT SIGNATURE
-// ======================================================
-
-function createBybitSignature(timestamp, queryOrBody) {
-  const payload =
-    timestamp +
-    BYBIT_API_KEY +
-    RECV_WINDOW +
-    queryOrBody;
-
-  return crypto
-    .createHmac("sha256", BYBIT_API_SECRET)
-    .update(payload)
-    .digest("hex");
-}
-
-// ======================================================
-// BYBIT PRIVATE API HEADERS
-// ======================================================
-
-function getPrivateHeaders(timestamp, signature, contentType = false) {
-  const headers = {
-    "X-BAPI-API-KEY": BYBIT_API_KEY,
-    "X-BAPI-SIGN": signature,
-    "X-BAPI-SIGN-TYPE": "2",
-    "X-BAPI-TIMESTAMP": timestamp,
-    "X-BAPI-RECV-WINDOW": RECV_WINDOW
-  };
-
-  if (contentType) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  return headers;
-}
-
-// ======================================================
-// BYBIT PRIVATE GET
-// ======================================================
-
-async function bybitPrivateGET(endpoint, params = {}) {
-  if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
-  }
-
-  const query = new URLSearchParams(params).toString();
-
-  const url =
-    `${BYBIT_BASE_URL}${endpoint}` +
-    (query ? `?${query}` : "");
-
-  let lastError = null;
-
-  for (
-    let attempt = 0;
-    attempt <= BYBIT_MAX_RETRIES;
-    attempt++
-  ) {
-    try {
-      const result = await scheduleBybitRequest(async () => {
-        const timestamp = String(Date.now());
-
-        const signature = createBybitSignature(
-          timestamp,
-          query
-        );
-
-        const response = await fetchJSON(
-          url,
-          {
-            method: "GET",
-
-            headers: getPrivateHeaders(
-              timestamp,
-              signature
-            )
-          },
-          BYBIT_TIMEOUT_MS
-        );
-
-        if (response.retCode !== 0) {
-          const error = new Error(
-            `BYBIT_PRIVATE_ERROR_${response.retCode}: ${response.retMsg}`
-          );
-
-          error.retCode = response.retCode;
-
-          throw error;
-        }
-
-        return response.result;
-      });
-
-      return result;
-
-    } catch (error) {
-      lastError = error;
-
-      if (isRateLimitError(error)) {
-        bybitCooldownUntil = Math.max(
-          bybitCooldownUntil,
-          now() + BYBIT_RATE_LIMIT_COOLDOWN_MS
-        );
-      }
-
-      if (
-        attempt < BYBIT_MAX_RETRIES &&
-        isRetryableError(error)
-      ) {
-        if (isRateLimitError(error)) {
-          stats.diagnostics.rateLimitRetries++;
-        }
-
-        await sleep(getRetryDelay(error, attempt));
-
-        continue;
-      }
-
-      break;
-    }
-  }
-
-  stats.apiErrors++;
-  stats.diagnostics.bybitErrors++;
-
-  throw lastError || new Error("BYBIT_PRIVATE_GET_FAILED");
-}
-
-// ======================================================
-// BYBIT PRIVATE POST
-// ======================================================
-
-async function bybitPrivatePOST(endpoint, body = {}) {
-  if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
-  }
-
-  const bodyString = JSON.stringify(body);
-
-  let lastError = null;
-
-  for (
-    let attempt = 0;
-    attempt <= BYBIT_MAX_RETRIES;
-    attempt++
-  ) {
-    try {
-      const result = await scheduleBybitRequest(async () => {
-        const timestamp = String(Date.now());
-
-        const signature = createBybitSignature(
-          timestamp,
-          bodyString
-        );
-
-        const response = await fetchJSON(
-          `${BYBIT_BASE_URL}${endpoint}`,
-          {
-            method: "POST",
-
-            headers: getPrivateHeaders(
-              timestamp,
-              signature,
-              true
-            ),
-
-            body: bodyString
-          },
-          BYBIT_TIMEOUT_MS
-        );
-
-        if (response.retCode !== 0) {
-          const error = new Error(
-            `BYBIT_PRIVATE_ERROR_${response.retCode}: ${response.retMsg}`
-          );
-
-          error.retCode = response.retCode;
-
-          throw error;
-        }
-
-        return response.result;
-      });
-
-      return result;
-
-    } catch (error) {
-      lastError = error;
-
-      if (isRateLimitError(error)) {
-        bybitCooldownUntil = Math.max(
-          bybitCooldownUntil,
-          now() + BYBIT_RATE_LIMIT_COOLDOWN_MS
-        );
-      }
-
-      if (
-        attempt < BYBIT_MAX_RETRIES &&
-        isRetryableError(error)
-      ) {
-        if (isRateLimitError(error)) {
-          stats.diagnostics.rateLimitRetries++;
-        }
-
-        await sleep(getRetryDelay(error, attempt));
-
-        continue;
-      }
-
-      break;
-    }
-  }
-
-  stats.apiErrors++;
-  stats.diagnostics.bybitErrors++;
-
-  throw lastError || new Error("BYBIT_PRIVATE_POST_FAILED");
-}
-
-// ======================================================
-// DEMO SAFETY GUARD
-// ======================================================
-
-function assertDemoOnly() {
-  if (
-    BYBIT_BASE_URL !== "https://api-demo.bybit.com"
-  ) {
-    throw new Error("SAFETY_ERROR_NON_DEMO_ENDPOINT");
-  }
-
-  if (!DEMO_TRADING) {
-    throw new Error("DEMO_TRADING_NOT_ENABLED");
-  }
-
-  if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
-    throw new Error("BYBIT_API_CREDENTIALS_MISSING");
-  }
-}
-
-// ======================================================
-// VALIDATE LINEAR PERPETUAL INSTRUMENT
+// INSTRUMENT VALIDATION
 // ======================================================
 
 function isValidLinearPerpetual(item) {
@@ -932,7 +701,6 @@ function isValidLinearPerpetual(item) {
 
 // ======================================================
 // LOAD ALL VALID INSTRUMENTS
-// PAGINATION + CACHE
 // ======================================================
 
 async function getInstrumentUniverse() {
@@ -1062,11 +830,6 @@ async function getInstrumentUniverse() {
       map.size
     );
 
-    console.log(
-      "EXCLUDED SYMBOLS:",
-      EXCLUDED_SYMBOLS.size
-    );
-
     return map;
   })();
 
@@ -1079,8 +842,7 @@ async function getInstrumentUniverse() {
 }
 
 // ======================================================
-// GET TOP 50 SYMBOLS BY TURNOVER
-// FIXED SYMBOLS INCLUDED — TOTAL MAXIMUM 50
+// TOP 50 SYMBOLS BY TURNOVER
 // ======================================================
 
 async function getTopSymbols() {
@@ -1114,7 +876,6 @@ async function getTopSymbols() {
 
   const selected = [];
 
-  // Add fixed symbols first.
   for (const symbol of FIXED_SYMBOLS) {
     if (
       universe.has(symbol) &&
@@ -1125,7 +886,6 @@ async function getTopSymbols() {
     }
   }
 
-  // Fill remaining places by 24h turnover.
   for (const symbol of valid) {
     if (selected.length >= MAX_SCAN_SYMBOLS) {
       break;
@@ -1187,7 +947,7 @@ async function getInstrumentInfo(symbol) {
 }
 
 // ======================================================
-// VALIDATE CANDLE
+// CANDLE VALIDATION
 // ======================================================
 
 function isValidCandle(candle) {
@@ -1210,20 +970,16 @@ function isValidCandle(candle) {
   }
 
   if (candle.high < candle.low) return false;
-
   if (candle.high < candle.open) return false;
-
   if (candle.high < candle.close) return false;
-
   if (candle.low > candle.open) return false;
-
   if (candle.low > candle.close) return false;
 
   return true;
 }
 
 // ======================================================
-// GET CLOSED KLINE DATA
+// GET CLOSED KLINES
 // ======================================================
 
 async function getKlines(symbol, interval, limit = 200) {
@@ -1242,17 +998,11 @@ async function getKlines(symbol, interval, limit = 200) {
   const candles = rows
     .map(row => ({
       time: safeNumber(row[0]),
-
       open: safeNumber(row[1]),
-
       high: safeNumber(row[2]),
-
       low: safeNumber(row[3]),
-
       close: safeNumber(row[4]),
-
       volume: safeNumber(row[5]),
-
       turnover: safeNumber(row[6])
     }))
     .filter(isValidCandle)
@@ -1377,7 +1127,6 @@ function calculateRSI(values, period = 14) {
       values[i] - values[i - 1];
 
     const gain = Math.max(0, difference);
-
     const loss = Math.max(0, -difference);
 
     averageGain =
@@ -1401,7 +1150,6 @@ function calculateRSI(values, period = 14) {
   }
 
   if (averageLoss === 0) return 100;
-
   if (averageGain === 0) return 0;
 
   const rs = averageGain / averageLoss;
@@ -1425,19 +1173,12 @@ function calculateATR(candles, period = 14) {
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
-
     const previous = candles[i - 1];
 
     const range = Math.max(
       current.high - current.low,
-
-      Math.abs(
-        current.high - previous.close
-      ),
-
-      Math.abs(
-        current.low - previous.close
-      )
+      Math.abs(current.high - previous.close),
+      Math.abs(current.low - previous.close)
     );
 
     ranges.push(range);
@@ -1559,7 +1300,6 @@ function analyzeTrend1H(candles) {
   const closes = candles.map(c => c.close);
 
   const ema20Values = ema(closes, 20);
-
   const ema50Values = ema(closes, 50);
 
   if (
@@ -1570,7 +1310,6 @@ function analyzeTrend1H(candles) {
   }
 
   const ema20 = ema20Values.at(-1);
-
   const ema50 = ema50Values.at(-1);
 
   const price = closes.at(-1);
@@ -1578,7 +1317,6 @@ function analyzeTrend1H(candles) {
   const rsi = calculateRSI(closes);
 
   const previousEma20 = ema20Values.at(-2);
-
   const previousEma50 = ema50Values.at(-2);
 
   let trend = "NEUTRAL";
@@ -1601,15 +1339,10 @@ function analyzeTrend1H(candles) {
 
   return {
     trend,
-
     price,
-
     ema20,
-
     ema50,
-
     rsi,
-
     candleTime: candles.at(-1).time
   };
 }
@@ -1640,12 +1373,11 @@ function findConfirmedSwingBefore(
 }
 
 // ======================================================
-// 15M STRUCTURE / RECENT CONFIRMED BOS
+// 15M STRUCTURE / BOS
 // ======================================================
 
 function analyzeStructure15M(candles) {
   const swingsHigh = findSwingHighs(candles);
-
   const swingsLow = findSwingLows(candles);
 
   const lastHigh =
@@ -1689,7 +1421,6 @@ function analyzeStructure15M(candles) {
     i++
   ) {
     const breakoutCandle = candles[i];
-
     const previousCandle = candles[i - 1];
 
     const confirmedHigh = findConfirmedSwingBefore(
@@ -1719,7 +1450,6 @@ function analyzeStructure15M(candles) {
       bearishBOS = false;
 
       bosLevel = confirmedHigh.price;
-
       bosTime = breakoutCandle.time;
 
       bosSwingTime =
@@ -1734,7 +1464,6 @@ function analyzeStructure15M(candles) {
       bullishBOS = false;
 
       bosLevel = confirmedLow.price;
-
       bosTime = breakoutCandle.time;
 
       bosSwingTime =
@@ -1760,31 +1489,23 @@ function analyzeStructure15M(candles) {
     structure,
 
     bullishBOS,
-
     bearishBOS,
 
     support,
-
     resistance,
 
     lastHigh,
-
     lastLow,
 
     previousHigh,
-
     previousLow,
 
     swingHighLevels: swingsHigh.map(s => s.price),
-
     swingLowLevels: swingsLow.map(s => s.price),
 
     bosLevel,
-
     bosTime,
-
     bosSwingTime,
-
     bosAgeCandles,
 
     candleTime: candles.at(-1).time
@@ -1801,13 +1522,11 @@ function analyzeEntry5M(candles, trend) {
   }
 
   const last = candles.at(-1);
-
   const previous = candles.at(-2);
 
   const closes = candles.map(c => c.close);
 
   const rsi = calculateRSI(closes);
-
   const atr = calculateATR(candles);
 
   const bullishCandle =
@@ -1840,13 +1559,10 @@ function analyzeEntry5M(candles, trend) {
 
   return {
     side,
-
     rsi,
-
     atr,
 
     bullishCandle,
-
     bearishCandle,
 
     entry: last.close,
@@ -1856,7 +1572,7 @@ function analyzeEntry5M(candles, trend) {
 }
 
 // ======================================================
-// NEAREST MARKET OBSTACLE
+// MARKET ROOM
 // ======================================================
 
 function calculateMarketRoom(
@@ -1890,7 +1606,6 @@ function calculateMarketRoom(
   }
 
   const highs = structure.swingHighLevels || [];
-
   const lows = structure.swingLowLevels || [];
 
   if (side === "BUY") {
@@ -1902,47 +1617,33 @@ function calculateMarketRoom(
 
     if (nearestResistance > 0) {
       const room = nearestResistance - entry;
-
       const roomR = room / riskDistance;
 
       if (roomR < MIN_ROOM_TO_LEVEL_R) {
         return {
           valid: false,
-
           reason: "BUY_TOO_CLOSE_TO_RESISTANCE",
-
           nearestResistance,
-
           room,
-
           roomR
         };
       }
 
       return {
         valid: true,
-
         nearestResistance,
-
         nearestSupport: 0,
-
         room,
-
         roomR
       };
     }
 
     return {
       valid: true,
-
       nearestResistance: 0,
-
       nearestSupport: 0,
-
       room: 0,
-
       roomR: 0,
-
       noNearbyResistance: true
     };
   }
@@ -1955,47 +1656,33 @@ function calculateMarketRoom(
 
   if (nearestSupport > 0) {
     const room = entry - nearestSupport;
-
     const roomR = room / riskDistance;
 
     if (roomR < MIN_ROOM_TO_LEVEL_R) {
       return {
         valid: false,
-
         reason: "SELL_TOO_CLOSE_TO_SUPPORT",
-
         nearestSupport,
-
         room,
-
         roomR
       };
     }
 
     return {
       valid: true,
-
       nearestSupport,
-
       nearestResistance: 0,
-
       room,
-
       roomR
     };
   }
 
   return {
     valid: true,
-
     nearestResistance: 0,
-
     nearestSupport: 0,
-
     room: 0,
-
     roomR: 0,
-
     noNearbySupport: true
   };
 }
@@ -2191,13 +1878,10 @@ function calculateTradeLevels({
 
   const levels = {
     entry: entryRounded,
-
     sl: slRounded,
 
     tp1,
-
     tp2,
-
     tp3,
 
     riskDistance: round(riskDistance),
@@ -2243,7 +1927,7 @@ function calculateTradeLevels({
 }
 
 // ======================================================
-// TECHNICAL ANALYSIS COMBINER
+// ANALYZE ONE SYMBOL
 // ======================================================
 
 async function analyzeSymbol(symbol) {
@@ -2351,13 +2035,9 @@ async function analyzeSymbol(symbol) {
 
     const levels = calculateTradeLevels({
       side,
-
       entry: entry.entry,
-
       atr: entry.atr,
-
       structure,
-
       instrument
     });
 
@@ -2406,22 +2086,29 @@ async function analyzeSymbol(symbol) {
 
     if (!isValidSide(side)) {
       rejectionReason = "NO_VALID_ENTRY";
+      d.noValidEntry++;
 
     } else if (!trendMatches) {
       rejectionReason = "TREND_MISMATCH";
+      d.trendMismatch++;
 
     } else if (!structureMatches) {
       rejectionReason = "BOS_NOT_CONFIRMED";
+      d.bosNotConfirmed++;
 
     } else if (!(entry.atr > 0)) {
       rejectionReason = "INVALID_ATR";
+      d.invalidAtr++;
 
     } else if (!levels.valid) {
       rejectionReason =
         levels.reason || "INVALID_LEVELS";
 
+      d.invalidLevelsReason++;
+
     } else if (!marketRoom.valid) {
       rejectionReason = marketRoom.reason;
+      d.marketRoomRejected++;
     }
 
     return {
@@ -2453,9 +2140,7 @@ async function analyzeSymbol(symbol) {
 
       candleTimes: {
         h1: trend.candleTime,
-
         m15: structure.candleTime,
-
         m5: entry.candleTime
       },
 
@@ -2492,24 +2177,24 @@ async function analyzeSymbol(symbol) {
 // ======================================================
 
 function extractAIJSON(content) {
-  if (typeof content !== "string" || !content.trim()) {
+  if (
+    typeof content !== "string" ||
+    !content.trim()
+  ) {
     throw new Error("EMPTY_AI_RESPONSE");
   }
 
   let text = content.trim();
 
-  // Remove possible Markdown code fences.
   text = text
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
 
-  // First try parsing the complete response.
   try {
     return JSON.parse(text);
   } catch {}
 
-  // If extra text exists, extract the JSON object.
   const firstBrace = text.indexOf("{");
   const lastBrace = text.lastIndexOf("}");
 
@@ -2556,7 +2241,6 @@ async function callAI(prompt) {
 
         headers: {
           "Content-Type": "application/json",
-
           "Authorization": `Bearer ${GROQ_API_KEY}`
         },
 
@@ -2606,7 +2290,6 @@ If uncertain, return WAIT with low confidence.
 
             {
               role: "user",
-
               content: prompt
             }
           ]
@@ -2666,7 +2349,6 @@ If uncertain, return WAIT with low confidence.
 
     return {
       ok: false,
-
       error: error.message
     };
   }
@@ -2730,7 +2412,6 @@ function calculateTechnicalScore(analysis) {
   let score = 0;
 
   const side = analysis.side;
-
   const rsi = analysis.entryData?.rsi;
 
   if (
@@ -2803,9 +2484,7 @@ async function reviewPro(analysis) {
 
     return {
       status: "NOT_READY",
-
       decision: "WAIT",
-
       confidence: 0,
 
       reason:
@@ -2827,13 +2506,9 @@ async function reviewPro(analysis) {
 
     return {
       status: "AI_UNAVAILABLE",
-
       decision: "WAIT",
-
       confidence: 0,
-
       reason: ai.error,
-
       approved: false
     };
   }
@@ -2877,11 +2552,8 @@ async function reviewIdea(analysis) {
 
     return {
       status: "NOT_READY",
-
       decision: "WAIT",
-
       confidence: 0,
-
       tradable: false,
 
       reason:
@@ -2901,13 +2573,9 @@ async function reviewIdea(analysis) {
 
     return {
       status: "AI_UNAVAILABLE",
-
       decision: "WAIT",
-
       confidence: 0,
-
       tradable: false,
-
       reason: ai.error
     };
   }
@@ -2951,398 +2619,6 @@ async function reviewIdea(analysis) {
                 "TRADE_FILTER_FAILED"
         )
   };
-}
-
-// ======================================================
-// DEMO ACCOUNT VALIDATION
-// ======================================================
-
-async function verifyDemoAccount() {
-  assertDemoOnly();
-
-  if (
-    demoAccountVerifiedAt &&
-    now() - demoAccountVerifiedAt < 60 * 1000
-  ) {
-    return true;
-  }
-
-  const result = await bybitPrivateGET(
-    "/v5/account/wallet-balance",
-    {
-      accountType: "UNIFIED",
-
-      coin: "USDT"
-    }
-  );
-
-  if (
-    !result ||
-    !Array.isArray(result.list) ||
-    result.list.length === 0
-  ) {
-    throw new Error(
-      "DEMO_ACCOUNT_VALIDATION_FAILED"
-    );
-  }
-
-  demoAccountVerifiedAt = now();
-
-  return true;
-}
-
-// ======================================================
-// OPEN POSITIONS
-// ======================================================
-
-async function getOpenPositions() {
-  const result = await bybitPrivateGET(
-    "/v5/position/list",
-    {
-      category: CATEGORY,
-
-      settleCoin: SETTLE_COIN
-    }
-  );
-
-  return (result.list || []).filter(
-    position =>
-      safeNumber(position.size) > 0
-  );
-}
-
-// ======================================================
-// OPEN ORDERS
-// ======================================================
-
-async function getOpenOrders() {
-  const result = await bybitPrivateGET(
-    "/v5/order/realtime",
-    {
-      category: CATEGORY,
-
-      settleCoin: SETTLE_COIN,
-
-      openOnly: "0",
-
-      limit: "50"
-    }
-  );
-
-  return result.list || [];
-}
-
-// ======================================================
-// EXCHANGE SYMBOL LOCK CHECK
-// ======================================================
-
-async function isExchangeSymbolBusy(symbol) {
-  const [positions, orders] = await Promise.all([
-    getOpenPositions(),
-
-    getOpenOrders()
-  ]);
-
-  const positionExists = positions.some(p =>
-    p.symbol === symbol &&
-    safeNumber(p.size) > 0
-  );
-
-  const orderExists = orders.some(o =>
-    o.symbol === symbol &&
-    [
-      "New",
-      "PartiallyFilled",
-      "Untriggered"
-    ].includes(o.orderStatus)
-  );
-
-  return positionExists || orderExists;
-}
-
-// ======================================================
-// QUANTITY HELPERS
-// ======================================================
-
-function getDecimalPlaces(step) {
-  const text = String(step);
-
-  if (!text.includes(".")) return 0;
-
-  return text.split(".")[1].length;
-}
-
-function floorToStep(value, step) {
-  if (
-    !Number.isFinite(value) ||
-    !Number.isFinite(step) ||
-    value <= 0 ||
-    step <= 0
-  ) {
-    return 0;
-  }
-
-  const result =
-    Math.floor(
-      (value + step * 1e-9) / step
-    ) * step;
-
-  return Number(
-    result.toFixed(
-      getDecimalPlaces(step)
-    )
-  );
-}
-
-// ======================================================
-// RISK-BASED POSITION SIZE
-// ======================================================
-
-function calculateOrderQuantity(engine, analysis) {
-  const config = ENGINES[engine];
-
-  if (
-    !config ||
-    !analysis?.levels?.valid
-  ) {
-    return {
-      valid: false,
-
-      reason: "INVALID_ENGINE_OR_LEVELS"
-    };
-  }
-
-  const entry = safeNumber(
-    analysis.levels.entry
-  );
-
-  const sl = safeNumber(
-    analysis.levels.sl
-  );
-
-  const distance = Math.abs(entry - sl);
-
-  const riskBudget = config.risk;
-
-  if (
-    entry <= 0 ||
-    distance <= 0 ||
-    riskBudget <= 0
-  ) {
-    return {
-      valid: false,
-
-      reason: "INVALID_RISK_INPUT"
-    };
-  }
-
-  const riskQuantity =
-    riskBudget / distance;
-
-  const maxNotional =
-    config.capital * config.leverage;
-
-  const marginQuantity =
-    maxNotional / entry;
-
-  let quantity = Math.min(
-    riskQuantity,
-    marginQuantity
-  );
-
-  const instrument = analysis.instrument;
-
-  if (!instrument) {
-    return {
-      valid: false,
-
-      reason: "INSTRUMENT_INFO_MISSING"
-    };
-  }
-
-  if (instrument.maxMktOrderQty > 0) {
-    quantity = Math.min(
-      quantity,
-      instrument.maxMktOrderQty
-    );
-  }
-
-  quantity = floorToStep(
-    quantity,
-    instrument.qtyStep
-  );
-
-  if (
-    quantity < instrument.minOrderQty
-  ) {
-    return {
-      valid: false,
-
-      reason: "BELOW_MINIMUM_ORDER_QTY"
-    };
-  }
-
-  const notional = quantity * entry;
-
-  if (
-    instrument.minNotionalValue > 0 &&
-    notional < instrument.minNotionalValue
-  ) {
-    return {
-      valid: false,
-
-      reason: "BELOW_MINIMUM_NOTIONAL"
-    };
-  }
-
-  const actualRisk = quantity * distance;
-
-  if (
-    actualRisk > riskBudget * 1.001
-  ) {
-    return {
-      valid: false,
-
-      reason: "RISK_LIMIT_EXCEEDED"
-    };
-  }
-
-  return {
-    valid: true,
-
-    quantity: String(quantity),
-
-    notional: round(notional, 4),
-
-    estimatedMargin: round(
-      notional / config.leverage,
-      4
-    ),
-
-    estimatedRisk: round(actualRisk, 4),
-
-    riskBudget
-  };
-}
-
-// ======================================================
-// SET LEVERAGE
-// ======================================================
-
-async function setSymbolLeverage(symbol, leverage) {
-  try {
-    await bybitPrivatePOST(
-      "/v5/position/set-leverage",
-      {
-        category: CATEGORY,
-
-        symbol,
-
-        buyLeverage: String(leverage),
-
-        sellLeverage: String(leverage)
-      }
-    );
-
-    return true;
-
-  } catch (error) {
-    if (
-      String(error.message).includes("110043")
-    ) {
-      return true;
-    }
-
-    throw error;
-  }
-}
-
-// ======================================================
-// PLACE DEMO ORDER
-// INTENTIONALLY DISABLED
-// ======================================================
-
-async function placeDemoOrder(engine, analysis) {
-  if (!isAutoTradingEnabled()) {
-    return {
-      ok: false,
-
-      status: "AUTO_TRADING_DISABLED"
-    };
-  }
-
-  assertDemoOnly();
-
-  return {
-    ok: false,
-
-    status: "ORDER_EXECUTION_NOT_IMPLEMENTED_FOR_TEST"
-  };
-}
-
-// ======================================================
-// LEDGER RECONCILIATION
-// ======================================================
-
-async function reconcileLedgers() {
-  if (
-    !DEMO_TRADING ||
-    !BYBIT_API_KEY ||
-    !BYBIT_API_SECRET
-  ) {
-    return;
-  }
-
-  try {
-    await verifyDemoAccount();
-
-    const [positions, orders] = await Promise.all([
-      getOpenPositions(),
-
-      getOpenOrders()
-    ]);
-
-    const openOrderIds = new Set(
-      orders.map(o => o.orderId)
-    );
-
-    const openPositionSymbols = new Set(
-      positions
-        .filter(p => safeNumber(p.size) > 0)
-        .map(p => p.symbol)
-    );
-
-    for (const ledger of [
-      proLedger,
-      aiLedger
-    ]) {
-      for (const trade of ledger) {
-        if (!trade.orderId) continue;
-
-        if (
-          trade.orderStatus === "SUBMITTED" &&
-          openOrderIds.has(trade.orderId)
-        ) {
-          trade.orderStatus = "ORDER_OPEN";
-        }
-
-        if (
-          trade.orderStatus === "SUBMITTED" &&
-          openPositionSymbols.has(trade.symbol)
-        ) {
-          trade.orderStatus = "POSITION_OPEN";
-        }
-      }
-    }
-
-    saveLedgers();
-
-  } catch (error) {
-    console.error(
-      "RECONCILIATION ERROR:",
-      error.message
-    );
-  }
 }
 
 // ======================================================
@@ -3432,17 +2708,13 @@ async function notifyProSignal(signal) {
 
     data: {
       symbol: signal.symbol,
-
       side: signal.side,
 
       entry: signal.levels.entry,
-
       sl: signal.levels.sl,
 
       tp1: signal.levels.tp1,
-
       tp2: signal.levels.tp2,
-
       tp3: signal.levels.tp3
     }
   };
@@ -3508,19 +2780,6 @@ async function scanOneSymbol(symbol) {
     stats.proSignals++;
 
     await notifyProSignal(proSignal);
-
-    if (isAutoTradingEnabled()) {
-      const trade = await placeDemoOrder(
-        "PRO",
-        analysis
-      );
-
-      result.tradeResults.push({
-        engine: "PRO",
-
-        ...trade
-      });
-    }
   }
 
   // ====================================================
@@ -3548,19 +2807,6 @@ async function scanOneSymbol(symbol) {
     aiIdeas.push(ideaSignal);
 
     stats.aiIdeas++;
-
-    if (isAutoTradingEnabled()) {
-      const trade = await placeDemoOrder(
-        "AI_IDEA",
-        analysis
-      );
-
-      result.tradeResults.push({
-        engine: "AI_IDEA",
-
-        ...trade
-      });
-    }
   }
 
   return result;
@@ -3571,11 +2817,7 @@ async function scanOneSymbol(symbol) {
 // ======================================================
 
 function resetDiagnostics() {
-  for (
-    const key of Object.keys(stats.diagnostics)
-  ) {
-    stats.diagnostics[key] = 0;
-  }
+  stats.diagnostics = createDiagnostics();
 }
 
 // ======================================================
@@ -3586,7 +2828,6 @@ async function runScan() {
   if (isScanning) {
     return {
       ok: false,
-
       status: "SCAN_ALREADY_RUNNING"
     };
   }
@@ -3607,9 +2848,7 @@ async function runScan() {
   resetDiagnostics();
 
   signals = [];
-
   proSignals = [];
-
   aiIdeas = [];
 
   try {
@@ -3668,8 +2907,6 @@ async function runScan() {
     lastScanTime = new Date().toISOString();
 
     lastScanError = null;
-
-    await reconcileLedgers();
 
     scanDurationMs = now() - startedAt;
 
@@ -3763,7 +3000,6 @@ function scheduleNextScan() {
 async function startScanner() {
   if (scanTimer) {
     clearTimeout(scanTimer);
-
     scanTimer = null;
   }
 
@@ -3786,10 +3022,6 @@ async function startScanner() {
 }
 
 // ======================================================
-// API ROUTES
-// ======================================================
-
-// ======================================================
 // HOME
 // ======================================================
 
@@ -3797,7 +3029,7 @@ app.get("/", (req, res) => {
   res.json({
     name: "FAROGH TRADER PRO",
 
-    version: "STABLE STRICT FILTER",
+    version: "STABLE STRICT FILTER FIXED",
 
     status: "ONLINE",
 
@@ -3805,9 +3037,9 @@ app.get("/", (req, res) => {
 
     demoEndpoint: BYBIT_BASE_URL,
 
-    autoTrading: isAutoTradingEnabled(),
+    autoTrading: false,
 
-    demoTrading: DEMO_TRADING,
+    demoTrading: false,
 
     scanInterval: 60,
 
@@ -3816,11 +3048,22 @@ app.get("/", (req, res) => {
 });
 
 // ======================================================
-// API STATUS — DASHBOARD COMPATIBILITY
+// API STATUS
 // ======================================================
 
 app.get("/api/status", (req, res) => {
   try {
+    const currentProSignals = proSignals.length;
+    const currentAiIdeas = aiIdeas.length;
+
+    const scanElapsed = isScanning
+      ? now() - (
+          scanStartedAt
+            ? new Date(scanStartedAt).getTime()
+            : now()
+        )
+      : scanDurationMs;
+
     res.json({
       ok: true,
 
@@ -3830,34 +3073,36 @@ app.get("/api/status", (req, res) => {
         ? "SCANNING"
         : "ONLINE",
 
-      version: "STABLE STRICT FILTER",
+      version: "STABLE STRICT FILTER FIXED",
 
-      // SCAN INFORMATION
       scanCount: stats.scans || 0,
 
       lastScan: lastScanTime || null,
 
       lastScanTime: lastScanTime || null,
 
-      scanDurationMs: isScanning
-        ? now() - (
-            scanStartedAt
-              ? new Date(scanStartedAt).getTime()
-              : now()
-          )
-        : scanDurationMs,
+      scanDurationMs: scanElapsed,
 
       symbols: scanTotalSymbols || 0,
 
+      // CURRENT SIGNAL COUNTS
       watchSignals:
-        (stats.proSignals || 0) +
-        (stats.aiIdeas || 0),
+        currentProSignals + currentAiIdeas,
 
       tradableSignals:
-        stats.proSignals || 0,
+        currentProSignals,
 
       specialSignals:
-        stats.aiIdeas || 0,
+        currentAiIdeas,
+
+      currentProSignals,
+
+      currentAiIdeas,
+
+      // CUMULATIVE COUNTS
+      totalProSignals: stats.proSignals || 0,
+
+      totalAiIdeas: stats.aiIdeas || 0,
 
       // AI STATUS
       aiConfigured: Boolean(GROQ_API_KEY),
@@ -3874,7 +3119,7 @@ app.get("/api/status", (req, res) => {
         stats.diagnostics.aiCalls,
 
       aiIdeaSignals:
-        stats.aiIdeas || 0,
+        currentAiIdeas,
 
       aiUnavailable:
         stats.diagnostics.aiErrors,
@@ -3895,21 +3140,15 @@ app.get("/api/status", (req, res) => {
               )
             : 0,
 
-        durationMs: isScanning
-          ? now() - (
-              scanStartedAt
-                ? new Date(scanStartedAt).getTime()
-                : now()
-            )
-          : scanDurationMs
+        durationMs: scanElapsed
       },
 
       lastScanError,
 
       // TRADING SETTINGS
-      autoTrading: isAutoTradingEnabled(),
+      autoTrading: false,
 
-      demoTrading: DEMO_TRADING,
+      demoTrading: false,
 
       capital: TOTAL_CAPITAL,
 
@@ -3929,7 +3168,6 @@ app.get("/api/status", (req, res) => {
         minAIConfidence: MIN_AI_CONFIDENCE
       },
 
-      // RATE LIMIT
       rateLimit: {
         minimumRequestGapMs:
           BYBIT_MIN_REQUEST_GAP_MS,
@@ -3957,7 +3195,7 @@ app.get("/api/status", (req, res) => {
         )
       },
 
-      // PUSH NOTIFICATIONS
+      // PUSH
       pushConfigured: Boolean(
         VAPID_PUBLIC_KEY &&
         VAPID_PRIVATE_KEY
@@ -3984,7 +3222,7 @@ app.get("/api/status", (req, res) => {
 });
 
 // ======================================================
-// ALL SIGNALS
+// ALL SIGNALS — FIXED
 // ======================================================
 
 app.get("/api/signals", (req, res) => {
@@ -3993,7 +3231,16 @@ app.get("/api/signals", (req, res) => {
 
     count: signals.length,
 
-    signals
+    signals,
+
+    // FRONTEND COMPATIBILITY
+    proSignals,
+
+    aiIdeas,
+
+    currentProSignals: proSignals.length,
+
+    currentAiIdeas: aiIdeas.length
   });
 });
 
@@ -4034,7 +3281,6 @@ app.get("/api/scan", async (req, res) => {
     if (isScanning) {
       return res.status(409).json({
         ok: false,
-
         status: "SCAN_ALREADY_RUNNING"
       });
     }
@@ -4046,7 +3292,6 @@ app.get("/api/scan", async (req, res) => {
   } catch (error) {
     res.status(500).json({
       ok: false,
-
       error: error.message
     });
   }
@@ -4094,10 +3339,6 @@ app.get("/api/vapid-public-key", (req, res) => {
   });
 });
 
-// ======================================================
-// OLD VAPID ROUTE
-// ======================================================
-
 app.get("/api/vapid", (req, res) => {
   res.json({
     publicKey: VAPID_PUBLIC_KEY
@@ -4120,7 +3361,6 @@ app.post("/api/subscribe", (req, res) => {
   ) {
     return res.status(400).json({
       ok: false,
-
       error: "INVALID_SUBSCRIPTION"
     });
   }
@@ -4159,7 +3399,6 @@ app.post("/api/unsubscribe", (req, res) => {
   if (!endpoint) {
     return res.status(400).json({
       ok: false,
-
       error: "ENDPOINT_REQUIRED"
     });
   }
@@ -4216,48 +3455,19 @@ app.post("/api/test-push", async (req, res) => {
 });
 
 // ======================================================
-// DEMO ACCOUNT STATUS
+// DEMO STATUS — TRADING DISABLED
 // ======================================================
 
 app.get("/api/demo-status", async (req, res) => {
-  if (!DEMO_TRADING) {
-    return res.json({
-      ok: false,
+  res.json({
+    ok: false,
 
-      demoTrading: false,
+    demoTrading: false,
 
-      message: "DEMO_TRADING_DISABLED"
-    });
-  }
+    autoTrading: false,
 
-  try {
-    await verifyDemoAccount();
-
-    const positions = await getOpenPositions();
-
-    const orders = await getOpenOrders();
-
-    res.json({
-      ok: true,
-
-      demoTrading: true,
-
-      verified: true,
-
-      openPositions: positions.length,
-
-      openOrders: orders.length
-    });
-
-  } catch (error) {
-    res.status(503).json({
-      ok: false,
-
-      verified: false,
-
-      error: error.message
-    });
-  }
+    message: "TRADING_DISABLED_PERMANENTLY"
+  });
 });
 
 // ======================================================
@@ -4320,7 +3530,7 @@ const server = app.listen(PORT, () => {
 
   console.log(" FAROGH TRADER PRO");
 
-  console.log(" STABLE STRICT FILTER");
+  console.log(" STABLE STRICT FILTER FIXED");
 
   console.log("====================================");
 
@@ -4412,15 +3622,9 @@ const server = app.listen(PORT, () => {
     BYBIT_MAX_RETRIES
   );
 
-  console.log(
-    "AUTO TRADING:",
-    isAutoTradingEnabled()
-  );
+  console.log("AUTO TRADING: false");
 
-  console.log(
-    "DEMO TRADING:",
-    DEMO_TRADING
-  );
+  console.log("DEMO TRADING: false");
 
   console.log(
     "PUSH SUBSCRIPTIONS:",
@@ -4446,7 +3650,6 @@ function shutdown(signal) {
 
   if (scanTimer) {
     clearTimeout(scanTimer);
-
     scanTimer = null;
   }
 
