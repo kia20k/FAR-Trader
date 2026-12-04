@@ -372,7 +372,7 @@ showMessage("خطای سرور: "+data.error,"error");
 }else if(data.dataStale){
 showMessage("اطلاعات بازار قدیمی است؛ منتظر اسکن موفق بعدی هستیم.","error");
 }else if(!data.aiConfigured){
-showMessage("سرور آنلاین است، اما کلید OpenAI تنظیم نشده است. سیگنال PRO آماده نمی‌شود.","error");
+showMessage( "سرور آنلاین است، اما کلید Groq تنظیم نشده است. سیگنال PRO آماده نمی‌شود.","error");
 }else if(data.aiUnavailable>0){
 showMessage("سرور آنلاین است؛ اما بعضی بررسی‌های هوش مصنوعی ناموفق بوده‌اند.","error");
 }else{
