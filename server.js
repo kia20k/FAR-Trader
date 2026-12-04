@@ -2173,7 +2173,7 @@ async function analyzeSymbol(symbol) {
 }
 
 // ======================================================
-// GROQ AI JSON PARSER
+// GROQ AI JSON PARSER — FIXED
 // ======================================================
 
 function extractAIJSON(content) {
@@ -2192,7 +2192,15 @@ function extractAIJSON(content) {
     .trim();
 
   try {
-    return JSON.parse(text);
+    const parsed = JSON.parse(text);
+
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed)
+    ) {
+      return parsed;
+    }
   } catch {}
 
   const firstBrace = text.indexOf("{");
@@ -2211,7 +2219,17 @@ function extractAIJSON(content) {
   );
 
   try {
-    return JSON.parse(jsonText);
+    const parsed = JSON.parse(jsonText);
+
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("INVALID_AI_OBJECT");
+    }
+
+    return parsed;
 
   } catch {
     throw new Error("INVALID_AI_JSON");
