@@ -3836,7 +3836,7 @@ function shutdown(signal) {
   });
 
   setTimeout(() => {
-    process.exit(1);
+    process.exit(0);
   }, 10000).unref();
 }
 
