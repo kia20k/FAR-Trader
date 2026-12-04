@@ -3816,128 +3816,171 @@ app.get("/", (req, res) => {
 });
 
 // ======================================================
-// STATUS
+// API STATUS — DASHBOARD COMPATIBILITY
 // ======================================================
 
 app.get("/api/status", (req, res) => {
-  res.json({
-    ok: true,
+  try {
+    res.json({
+      ok: true,
 
-    status: isScanning
-      ? "SCANNING"
-      : "ONLINE",
+      online: true,
 
-    version: "STABLE STRICT FILTER",
+      status: isScanning
+        ? "SCANNING"
+        : "ONLINE",
 
-    lastScanTime,
+      version: "STABLE STRICT FILTER",
 
-    lastScanError,
+      // SCAN INFORMATION
+      scanCount: stats.scans || 0,
 
-    scanProgress: {
-      startedAt: scanStartedAt,
+      lastScan: lastScanTime || null,
 
-      completedSymbols: scanCompletedSymbols,
+      lastScanTime: lastScanTime || null,
 
-      totalSymbols: scanTotalSymbols,
-
-      percentage:
-        scanTotalSymbols > 0
-          ? round(
-              (
-                scanCompletedSymbols /
-                scanTotalSymbols
-              ) * 100,
-              2
-            )
-          : 0,
-
-      durationMs: isScanning
+      scanDurationMs: isScanning
         ? now() - (
             scanStartedAt
-              ? new Date(
-                  scanStartedAt
-                ).getTime()
+              ? new Date(scanStartedAt).getTime()
               : now()
           )
-        : scanDurationMs
-    },
+        : scanDurationMs,
 
-    // AI status fields are calculated here.
-    // They must not be referenced inside stats initialization.
+      symbols: scanTotalSymbols || 0,
 
-    aiConfigured: Boolean(GROQ_API_KEY),
+      watchSignals:
+        (stats.proSignals || 0) +
+        (stats.aiIdeas || 0),
 
-    aiModel: GROQ_MODEL,
+      tradableSignals:
+        stats.proSignals || 0,
 
-    aiApproved: stats.diagnostics.proApproved,
+      specialSignals:
+        stats.aiIdeas || 0,
 
-    aiRejected: stats.diagnostics.proRejected,
+      // AI STATUS
+      aiConfigured: Boolean(GROQ_API_KEY),
 
-    aiCallsThisScan: stats.diagnostics.aiCalls,
+      aiModel: GROQ_MODEL,
 
-    aiIdeaSignals: aiIdeas.length,
+      aiApproved:
+        stats.diagnostics.proApproved,
 
-    aiUnavailable: stats.diagnostics.aiErrors,
+      aiRejected:
+        stats.diagnostics.proRejected,
 
-    autoTrading: isAutoTradingEnabled(),
+      aiCallsThisScan:
+        stats.diagnostics.aiCalls,
 
-    demoTrading: DEMO_TRADING,
+      aiIdeaSignals:
+        stats.aiIdeas || 0,
 
-    capital: TOTAL_CAPITAL,
+      aiUnavailable:
+        stats.diagnostics.aiErrors,
 
-    engines: ENGINES,
+      // SCAN PROGRESS
+      scanProgress: {
+        startedAt: scanStartedAt,
 
-    stats,
+        completedSymbols: scanCompletedSymbols,
 
-    filters: {
-      excludedSymbols: EXCLUDED_SYMBOLS.size,
+        totalSymbols: scanTotalSymbols,
 
-      minRiskATR: MIN_RISK_ATR,
+        percentage:
+          scanTotalSymbols > 0
+            ? round(
+                (scanCompletedSymbols / scanTotalSymbols) * 100,
+                2
+              )
+            : 0,
 
-      maxRiskATR: MAX_RISK_ATR,
+        durationMs: isScanning
+          ? now() - (
+              scanStartedAt
+                ? new Date(scanStartedAt).getTime()
+                : now()
+            )
+          : scanDurationMs
+      },
 
-      minRoomToLevelR: MIN_ROOM_TO_LEVEL_R,
+      lastScanError,
 
-      minAIConfidence: MIN_AI_CONFIDENCE
-    },
+      // TRADING SETTINGS
+      autoTrading: isAutoTradingEnabled(),
 
-    rateLimit: {
-      minimumRequestGapMs:
-        BYBIT_MIN_REQUEST_GAP_MS,
+      demoTrading: DEMO_TRADING,
 
-      cooldownMs:
-        BYBIT_RATE_LIMIT_COOLDOWN_MS,
+      capital: TOTAL_CAPITAL,
 
-      maximumRetries:
-        BYBIT_MAX_RETRIES,
+      engines: ENGINES,
 
-      instrumentCacheEntries:
-        instrumentCache.size,
+      stats,
 
-      instrumentUniverseEntries:
-        instrumentUniverseCache
-          ? instrumentUniverseCache.size
-          : 0,
+      filters: {
+        excludedSymbols: EXCLUDED_SYMBOLS.size,
 
-      pendingInstrumentRequests:
-        instrumentPromises.size,
+        minRiskATR: MIN_RISK_ATR,
 
-      cooldownRemainingMs: Math.max(
-        0,
-        bybitCooldownUntil - now()
-      )
-    },
+        maxRiskATR: MAX_RISK_ATR,
 
-    push: {
-      configured:
-        Boolean(
+        minRoomToLevelR: MIN_ROOM_TO_LEVEL_R,
+
+        minAIConfidence: MIN_AI_CONFIDENCE
+      },
+
+      // RATE LIMIT
+      rateLimit: {
+        minimumRequestGapMs:
+          BYBIT_MIN_REQUEST_GAP_MS,
+
+        cooldownMs:
+          BYBIT_RATE_LIMIT_COOLDOWN_MS,
+
+        maximumRetries:
+          BYBIT_MAX_RETRIES,
+
+        instrumentCacheEntries:
+          instrumentCache.size,
+
+        instrumentUniverseEntries:
+          instrumentUniverseCache
+            ? instrumentUniverseCache.size
+            : 0,
+
+        pendingInstrumentRequests:
+          instrumentPromises.size,
+
+        cooldownRemainingMs: Math.max(
+          0,
+          bybitCooldownUntil - now()
+        )
+      },
+
+      // PUSH NOTIFICATIONS
+      pushConfigured: Boolean(
+        VAPID_PUBLIC_KEY &&
+        VAPID_PRIVATE_KEY
+      ),
+
+      subscriptions: subscriptions.length,
+
+      push: {
+        configured: Boolean(
           VAPID_PUBLIC_KEY &&
           VAPID_PRIVATE_KEY
         ),
 
-      subscriptions: subscriptions.length
-    }
-  });
+        subscriptions: subscriptions.length
+      }
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      ok: false,
+      error: error.message
+    });
+  }
 });
 
 // ======================================================
