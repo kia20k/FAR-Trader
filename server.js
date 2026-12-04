@@ -206,6 +206,25 @@ let demoAccountVerifiedAt = 0;
 // ======================================================
 
 let stats = {
+  // AI STATUS — GROQ
+aiConfigured: Boolean(GROQ_API_KEY),
+
+aiModel: GROQ_MODEL,
+
+aiApproved:
+  stats.diagnostics.proApproved,
+
+aiRejected:
+  stats.diagnostics.proRejected,
+
+aiCallsThisScan:
+  stats.diagnostics.aiCalls,
+
+aiIdeaSignals:
+  stats.aiIdeas,
+
+aiUnavailable:
+  stats.diagnostics.aiErrors,
   scans: 0,
 
   proSignals: 0,
