@@ -16,6 +16,8 @@ const webpush = require("web-push");
 
 const app = express();
 
+app.disable("x-powered-by");
+
 // ======================================================
 // CORS CONFIGURATION — GITHUB PAGES
 // ======================================================
@@ -28,16 +30,10 @@ app.use((req, res, next) => {
   const origin = req.headers.origin;
 
   if (ALLOWED_ORIGINS.includes(origin)) {
-    res.setHeader(
-      "Access-Control-Allow-Origin",
-      origin
-    );
+    res.setHeader("Access-Control-Allow-Origin", origin);
   }
 
-  res.setHeader(
-    "Vary",
-    "Origin"
-  );
+  res.setHeader("Vary", "Origin");
 
   res.setHeader(
     "Access-Control-Allow-Methods",
@@ -105,6 +101,8 @@ const FIXED_SYMBOLS = [
   "XRPUSDT"
 ];
 
+const MAX_SCAN_SYMBOLS = 50;
+
 const DEFAULT_EXCLUDED_SYMBOLS = [
   "SOXLUSDT",
   "XAUUSDT",
@@ -139,16 +137,17 @@ const EXCLUDED_SYMBOLS = new Set([
   ...EXTRA_EXCLUDED_SYMBOLS
 ]);
 
-const AI_TIMEOUT_MS = 15000;
-const BYBIT_TIMEOUT_MS = 12000;
+const AI_TIMEOUT_MS = 20000;
+const BYBIT_TIMEOUT_MS = 15000;
 
 const RECV_WINDOW = "5000";
 
 const MIN_AI_CONFIDENCE = 75;
 
-const BYBIT_MIN_REQUEST_GAP_MS = 700;
+// Increased to reduce Bybit rate-limit errors.
+const BYBIT_MIN_REQUEST_GAP_MS = 1200;
 const BYBIT_MAX_RETRIES = 3;
-const BYBIT_RATE_LIMIT_COOLDOWN_MS = 10000;
+const BYBIT_RATE_LIMIT_COOLDOWN_MS = 30000;
 
 const INSTRUMENT_CACHE_MS = 60 * 60 * 1000;
 
@@ -206,25 +205,6 @@ let demoAccountVerifiedAt = 0;
 // ======================================================
 
 let stats = {
-  // AI STATUS — GROQ
-aiConfigured: Boolean(GROQ_API_KEY),
-
-aiModel: GROQ_MODEL,
-
-aiApproved:
-  stats.diagnostics.proApproved,
-
-aiRejected:
-  stats.diagnostics.proRejected,
-
-aiCallsThisScan:
-  stats.diagnostics.aiCalls,
-
-aiIdeaSignals:
-  stats.aiIdeas,
-
-aiUnavailable:
-  stats.diagnostics.aiErrors,
   scans: 0,
 
   proSignals: 0,
@@ -313,7 +293,12 @@ function loadJSON(file, fallback = []) {
     return Array.isArray(parsed) ? parsed : fallback;
 
   } catch (error) {
-    console.error("JSON LOAD ERROR:", file, error.message);
+    console.error(
+      "JSON LOAD ERROR:",
+      file,
+      error.message
+    );
+
     return fallback;
   }
 }
@@ -333,7 +318,11 @@ function saveJSON(file, data) {
     return true;
 
   } catch (error) {
-    console.error("JSON SAVE ERROR:", file, error.message);
+    console.error(
+      "JSON SAVE ERROR:",
+      file,
+      error.message
+    );
 
     try {
       if (fs.existsSync(tempFile)) {
@@ -356,7 +345,7 @@ function saveLedgers() {
 }
 
 function saveSubscriptions() {
-  saveJSON(SUBSCRIPTIONS_FILE, subscriptions);
+  return saveJSON(SUBSCRIPTIONS_FILE, subscriptions);
 }
 
 function getEngineLedger(engine) {
@@ -470,7 +459,7 @@ async function fetchJSON(url, options = {}, timeout = 12000) {
       const error = new Error(
         `HTTP_${response.status}: ${String(
           data.retMsg || responseText
-        ).slice(0, 200)}`
+        ).slice(0, 300)}`
       );
 
       error.status = response.status;
@@ -540,8 +529,8 @@ function getRetryDelay(error, attempt) {
     return BYBIT_RATE_LIMIT_COOLDOWN_MS;
   }
 
-  const base = 1500 * Math.pow(2, attempt);
-  const jitter = Math.floor(Math.random() * 700);
+  const base = 2000 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 1000);
 
   return base + jitter;
 }
@@ -1091,6 +1080,7 @@ async function getInstrumentUniverse() {
 
 // ======================================================
 // GET TOP 50 SYMBOLS BY TURNOVER
+// FIXED SYMBOLS INCLUDED — TOTAL MAXIMUM 50
 // ======================================================
 
 async function getTopSymbols() {
@@ -1120,19 +1110,33 @@ async function getTopSymbols() {
       safeNumber(b.turnover24h) -
       safeNumber(a.turnover24h)
     )
-    .slice(0, 50)
     .map(item => item.symbol);
 
-  const fixed = FIXED_SYMBOLS.filter(
-    symbol => universe.has(symbol)
-  );
+  const selected = [];
 
-  return [
-    ...new Set([
-      ...fixed,
-      ...valid
-    ])
-  ];
+  // Add fixed symbols first.
+  for (const symbol of FIXED_SYMBOLS) {
+    if (
+      universe.has(symbol) &&
+      !EXCLUDED_SYMBOLS.has(symbol) &&
+      !selected.includes(symbol)
+    ) {
+      selected.push(symbol);
+    }
+  }
+
+  // Fill remaining places by 24h turnover.
+  for (const symbol of valid) {
+    if (selected.length >= MAX_SCAN_SYMBOLS) {
+      break;
+    }
+
+    if (!selected.includes(symbol)) {
+      selected.push(symbol);
+    }
+  }
+
+  return selected.slice(0, MAX_SCAN_SYMBOLS);
 }
 
 // ======================================================
@@ -1667,15 +1671,11 @@ function analyzeStructure15M(candles) {
   );
 
   let bullishBOS = false;
-
   let bearishBOS = false;
 
   let bosLevel = 0;
-
   let bosTime = null;
-
   let bosAgeCandles = null;
-
   let bosSwingTime = null;
 
   const startIndex = Math.max(
@@ -1716,7 +1716,6 @@ function analyzeStructure15M(candles) {
 
     if (bullishBreak) {
       bullishBOS = true;
-
       bearishBOS = false;
 
       bosLevel = confirmedHigh.price;
@@ -1732,7 +1731,6 @@ function analyzeStructure15M(candles) {
 
     if (bearishBreak) {
       bearishBOS = true;
-
       bullishBOS = false;
 
       bosLevel = confirmedLow.price;
@@ -2490,13 +2488,58 @@ async function analyzeSymbol(symbol) {
 }
 
 // ======================================================
+// GROQ AI JSON PARSER
+// ======================================================
+
+function extractAIJSON(content) {
+  if (typeof content !== "string" || !content.trim()) {
+    throw new Error("EMPTY_AI_RESPONSE");
+  }
+
+  let text = content.trim();
+
+  // Remove possible Markdown code fences.
+  text = text
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  // First try parsing the complete response.
+  try {
+    return JSON.parse(text);
+  } catch {}
+
+  // If extra text exists, extract the JSON object.
+  const firstBrace = text.indexOf("{");
+  const lastBrace = text.lastIndexOf("}");
+
+  if (
+    firstBrace < 0 ||
+    lastBrace <= firstBrace
+  ) {
+    throw new Error("INVALID_AI_JSON");
+  }
+
+  const jsonText = text.slice(
+    firstBrace,
+    lastBrace + 1
+  );
+
+  try {
+    return JSON.parse(jsonText);
+
+  } catch {
+    throw new Error("INVALID_AI_JSON");
+  }
+}
+
+// ======================================================
 // GROQ AI REQUEST
 // ======================================================
 
 async function callAI(prompt) {
   if (!GROQ_API_KEY) {
     stats.aiErrors++;
-
     stats.diagnostics.aiErrors++;
 
     return {
@@ -2522,11 +2565,7 @@ async function callAI(prompt) {
 
           temperature: 0.1,
 
-          max_tokens: 500,
-
-          response_format: {
-            type: "json_object"
-          },
+          max_completion_tokens: 500,
 
           messages: [
             {
@@ -2548,14 +2587,20 @@ A trade must not be approved if:
 - Market room is insufficient.
 - The supplied trade direction is inconsistent.
 
-Return JSON only:
+Return exactly one valid JSON object.
+Do not use Markdown.
+Do not add explanations outside JSON.
+
+Required JSON format:
 {
-  "decision": "BUY | SELL | WAIT",
-  "confidence": 0,
-  "reason": "short explanation"
+  "decision": "BUY",
+  "confidence": 80,
+  "reason": "Short explanation"
 }
 
+The decision must be exactly BUY, SELL, or WAIT.
 Confidence must be an integer from 0 to 100.
+If uncertain, return WAIT with low confidence.
 `
             },
 
@@ -2573,18 +2618,7 @@ Confidence must be an integer from 0 to 100.
     const content =
       response.choices?.[0]?.message?.content;
 
-    if (!content) {
-      throw new Error("EMPTY_AI_RESPONSE");
-    }
-
-    let parsed;
-
-    try {
-      parsed = JSON.parse(content);
-
-    } catch {
-      throw new Error("INVALID_AI_JSON");
-    }
+    const parsed = extractAIJSON(content);
 
     const decision =
       String(
@@ -2623,7 +2657,6 @@ Confidence must be an integer from 0 to 100.
 
   } catch (error) {
     stats.aiErrors++;
-
     stats.diagnostics.aiErrors++;
 
     console.error(
@@ -3794,6 +3827,8 @@ app.get("/api/status", (req, res) => {
       ? "SCANNING"
       : "ONLINE",
 
+    version: "STABLE STRICT FILTER",
+
     lastScanTime,
 
     lastScanError,
@@ -3826,6 +3861,23 @@ app.get("/api/status", (req, res) => {
           )
         : scanDurationMs
     },
+
+    // AI status fields are calculated here.
+    // They must not be referenced inside stats initialization.
+
+    aiConfigured: Boolean(GROQ_API_KEY),
+
+    aiModel: GROQ_MODEL,
+
+    aiApproved: stats.diagnostics.proApproved,
+
+    aiRejected: stats.diagnostics.proRejected,
+
+    aiCallsThisScan: stats.diagnostics.aiCalls,
+
+    aiIdeaSignals: aiIdeas.length,
+
+    aiUnavailable: stats.diagnostics.aiErrors,
 
     autoTrading: isAutoTradingEnabled(),
 
@@ -4268,6 +4320,11 @@ const server = app.listen(PORT, () => {
   );
 
   console.log(
+    "MAX SCAN SYMBOLS:",
+    MAX_SCAN_SYMBOLS
+  );
+
+  console.log(
     "MIN RISK ATR:",
     MIN_RISK_ATR
   );
@@ -4285,6 +4342,16 @@ const server = app.listen(PORT, () => {
   console.log(
     "MIN AI CONFIDENCE:",
     MIN_AI_CONFIDENCE
+  );
+
+  console.log(
+    "GROQ CONFIGURED:",
+    Boolean(GROQ_API_KEY)
+  );
+
+  console.log(
+    "GROQ MODEL:",
+    GROQ_MODEL
   );
 
   console.log(
