@@ -1572,7 +1572,9 @@ function analyzeEntry5M(candles, trend) {
 }
 
 // ======================================================
-// MARKET ROOM
+// MARKET ROOM — FIXED
+// Confirmed swing levels + recent range fallback
+// Missing level is NOT equal to zero market room
 // ======================================================
 
 function calculateMarketRoom(
@@ -1584,9 +1586,11 @@ function calculateMarketRoom(
 ) {
   if (
     !isValidSide(side) ||
-    entry <= 0 ||
+    !isValidPrice(entry) ||
+    !Number.isFinite(atr) ||
     atr <= 0 ||
-    !levels?.valid
+    !levels?.valid ||
+    !structure
   ) {
     return {
       valid: false,
@@ -1595,98 +1599,207 @@ function calculateMarketRoom(
   }
 
   const riskDistance = Math.abs(
-    levels.entry - levels.sl
+    Number(levels.entry) - Number(levels.sl)
   );
 
-  if (riskDistance <= 0) {
+  if (
+    !Number.isFinite(riskDistance) ||
+    riskDistance <= 0
+  ) {
     return {
       valid: false,
       reason: "INVALID_RISK_DISTANCE"
     };
   }
 
-  const highs = structure.swingHighLevels || [];
-  const lows = structure.swingLowLevels || [];
+  const highs = Array.isArray(
+    structure.swingHighLevels
+  )
+    ? structure.swingHighLevels
+        .map(Number)
+        .filter(isValidPrice)
+    : [];
+
+  const lows = Array.isArray(
+    structure.swingLowLevels
+  )
+    ? structure.swingLowLevels
+        .map(Number)
+        .filter(isValidPrice)
+    : [];
+
+  // ----------------------------------------------------
+  // BUY — Find nearest resistance above entry
+  // ----------------------------------------------------
 
   if (side === "BUY") {
     const overhead = highs
       .filter(price => price > entry)
       .sort((a, b) => a - b);
 
-    const nearestResistance = overhead[0] || 0;
+    let nearestResistance = overhead[0] || 0;
+
+    let resistanceSource = "CONFIRMED_SWING";
+
+    // Fallback: recent 40-candle resistance
+    if (
+      nearestResistance <= 0 &&
+      isValidPrice(structure.resistance) &&
+      structure.resistance > entry
+    ) {
+      nearestResistance = structure.resistance;
+
+      resistanceSource = "RECENT_RANGE";
+    }
 
     if (nearestResistance > 0) {
       const room = nearestResistance - entry;
+
       const roomR = room / riskDistance;
 
-      if (roomR < MIN_ROOM_TO_LEVEL_R) {
+      if (
+        !Number.isFinite(roomR) ||
+        roomR < MIN_ROOM_TO_LEVEL_R
+      ) {
         return {
           valid: false,
           reason: "BUY_TOO_CLOSE_TO_RESISTANCE",
+
           nearestResistance,
-          room,
-          roomR
+
+          nearestSupport: 0,
+
+          resistanceSource,
+
+          room: round(room),
+
+          roomR: round(roomR, 3)
         };
       }
 
       return {
         valid: true,
+
         nearestResistance,
+
         nearestSupport: 0,
-        room,
-        roomR
+
+        resistanceSource,
+
+        room: round(room),
+
+        roomR: round(roomR, 3),
+
+        noNearbyResistance: false
       };
     }
 
+    // No confirmed resistance found.
+    // Do not convert missing data into zero room.
     return {
       valid: true,
-      nearestResistance: 0,
-      nearestSupport: 0,
-      room: 0,
-      roomR: 0,
-      noNearbyResistance: true
+
+      nearestResistance: null,
+
+      nearestSupport: null,
+
+      resistanceSource: null,
+
+      room: null,
+
+      roomR: null,
+
+      noNearbyResistance: true,
+
+      roomStatus: "NO_CONFIRMED_RESISTANCE"
     };
   }
+
+  // ----------------------------------------------------
+  // SELL — Find nearest support below entry
+  // ----------------------------------------------------
 
   const below = lows
     .filter(price => price < entry)
     .sort((a, b) => b - a);
 
-  const nearestSupport = below[0] || 0;
+  let nearestSupport = below[0] || 0;
+
+  let supportSource = "CONFIRMED_SWING";
+
+  // Fallback: recent 40-candle support
+  if (
+    nearestSupport <= 0 &&
+    isValidPrice(structure.support) &&
+    structure.support < entry
+  ) {
+    nearestSupport = structure.support;
+
+    supportSource = "RECENT_RANGE";
+  }
 
   if (nearestSupport > 0) {
     const room = entry - nearestSupport;
+
     const roomR = room / riskDistance;
 
-    if (roomR < MIN_ROOM_TO_LEVEL_R) {
+    if (
+      !Number.isFinite(roomR) ||
+      roomR < MIN_ROOM_TO_LEVEL_R
+    ) {
       return {
         valid: false,
         reason: "SELL_TOO_CLOSE_TO_SUPPORT",
+
         nearestSupport,
-        room,
-        roomR
+
+        nearestResistance: 0,
+
+        supportSource,
+
+        room: round(room),
+
+        roomR: round(roomR, 3)
       };
     }
 
     return {
       valid: true,
+
       nearestSupport,
+
       nearestResistance: 0,
-      room,
-      roomR
+
+      supportSource,
+
+      room: round(room),
+
+      roomR: round(roomR, 3),
+
+      noNearbySupport: false
     };
   }
 
+  // No confirmed support found.
+  // Missing support is not zero market room.
   return {
     valid: true,
-    nearestResistance: 0,
-    nearestSupport: 0,
-    room: 0,
-    roomR: 0,
-    noNearbySupport: true
+
+    nearestResistance: null,
+
+    nearestSupport: null,
+
+    supportSource: null,
+
+    room: null,
+
+    roomR: null,
+
+    noNearbySupport: true,
+
+    roomStatus: "NO_CONFIRMED_SUPPORT"
   };
 }
-
 // ======================================================
 // PRICE ROUNDING
 // ======================================================
