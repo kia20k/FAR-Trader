@@ -2217,9 +2217,8 @@ function extractAIJSON(content) {
     throw new Error("INVALID_AI_JSON");
   }
 }
-
-// ======================================================
-// GROQ AI REQUEST
+ // ======================================================
+// GROQ AI REQUEST — FIXED JSON RESPONSE
 // ======================================================
 
 async function callAI(prompt) {
@@ -2249,7 +2248,13 @@ async function callAI(prompt) {
 
           temperature: 0.1,
 
-          max_completion_tokens: 500,
+          max_completion_tokens: 1000,
+
+          include_reasoning: false,
+
+          response_format: {
+            type: "json_object"
+          },
 
           messages: [
             {
@@ -2261,28 +2266,26 @@ You are a conservative cryptocurrency futures analysis assistant.
 Analyze only the supplied market data.
 Never invent missing data.
 Never guarantee profits.
-If the evidence is unclear, choose WAIT.
+If evidence is unclear, choose WAIT.
 
-A trade must not be approved if:
+Never approve a trade if:
 - Technical conditions are incomplete.
 - Stop loss is invalid.
 - Risk distance is excessive.
-- Price is too close to nearby support or resistance.
+- Price is too close to support or resistance.
 - Market room is insufficient.
-- The supplied trade direction is inconsistent.
+- Trade direction is inconsistent.
 
-Return exactly one valid JSON object.
-Do not use Markdown.
-Do not add explanations outside JSON.
+Return exactly one JSON object.
 
-Required JSON format:
+Required format:
 {
   "decision": "BUY",
   "confidence": 80,
   "reason": "Short explanation"
 }
 
-The decision must be exactly BUY, SELL, or WAIT.
+Decision must be BUY, SELL, or WAIT.
 Confidence must be an integer from 0 to 100.
 If uncertain, return WAIT with low confidence.
 `
@@ -2290,7 +2293,7 @@ If uncertain, return WAIT with low confidence.
 
             {
               role: "user",
-              content: prompt
+              content: String(prompt || "")
             }
           ]
         })
@@ -2298,15 +2301,44 @@ If uncertain, return WAIT with low confidence.
       AI_TIMEOUT_MS
     );
 
-    const content =
-      response.choices?.[0]?.message?.content;
+    const choice = response?.choices?.[0];
+
+    const message = choice?.message;
+
+    const content = message?.content;
+
+    if (
+      typeof content !== "string" ||
+      !content.trim()
+    ) {
+      console.error("AI EMPTY RESPONSE DETAILS:", {
+        model: response?.model || GROQ_MODEL,
+        finishReason: choice?.finish_reason || null,
+        messageKeys: message
+          ? Object.keys(message)
+          : [],
+        hasReasoning: Boolean(message?.reasoning),
+        usage: response?.usage || null
+      });
+
+      throw new Error(
+        "EMPTY_AI_RESPONSE"
+      );
+    }
 
     const parsed = extractAIJSON(content);
 
-    const decision =
-      String(
-        parsed.decision || "WAIT"
-      ).trim().toUpperCase();
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("INVALID_AI_OBJECT");
+    }
+
+    const decision = String(
+      parsed.decision || "WAIT"
+    ).trim().toUpperCase();
 
     if (
       !["BUY", "SELL", "WAIT"].includes(decision)
@@ -2314,7 +2346,9 @@ If uncertain, return WAIT with low confidence.
       throw new Error("INVALID_AI_DECISION");
     }
 
-    const rawConfidence = Number(parsed.confidence);
+    const rawConfidence = Number(
+      parsed.confidence
+    );
 
     if (!Number.isFinite(rawConfidence)) {
       throw new Error("INVALID_AI_CONFIDENCE");
@@ -2328,11 +2362,8 @@ If uncertain, return WAIT with low confidence.
 
     return {
       ok: true,
-
       decision,
-
       confidence,
-
       reason: String(
         parsed.reason || ""
       ).slice(0, 500)
