@@ -2875,7 +2875,7 @@ async function notifyProSignal(signal) {
 }
 
 // ======================================================
-// SCAN ONE SYMBOL
+// SCAN ONE SYMBOL — ONE AI REQUEST FOR BOTH ENGINES
 // ======================================================
 
 async function scanOneSymbol(symbol) {
@@ -2901,10 +2901,24 @@ async function scanOneSymbol(symbol) {
   }
 
   // ====================================================
+  // SINGLE AI REQUEST — SHARED BY PRO AND AI IDEA
+  // ====================================================
+
+  stats.diagnostics.aiCalls++;
+
+  const ai = await callAI(
+    buildAIPrompt(analysis)
+  );
+
+  if (ai.ok) {
+    stats.diagnostics.aiSuccess++;
+  }
+
+  // ====================================================
   // PRO ENGINE
   // ====================================================
 
-  const pro = await reviewPro(analysis);
+  const pro = reviewPro(analysis, ai);
 
   result.pro = pro;
 
@@ -2933,7 +2947,7 @@ async function scanOneSymbol(symbol) {
   // AI IDEA ENGINE
   // ====================================================
 
-  const idea = await reviewIdea(analysis);
+  const idea = reviewIdea(analysis, ai);
 
   result.aiIdea = idea;
 
