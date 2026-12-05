@@ -2647,12 +2647,11 @@ function calculateTechnicalScore(analysis) {
 
   return clamp(score, 0, 100);
 }
-
 // ======================================================
-// PRO AI REVIEW
+// PRO AI REVIEW — SHARED AI RESULT
 // ======================================================
 
-async function reviewPro(analysis) {
+function reviewPro(analysis, ai) {
   if (!analysis.technicalReady) {
     stats.diagnostics.proRejected++;
 
@@ -2660,34 +2659,24 @@ async function reviewPro(analysis) {
       status: "NOT_READY",
       decision: "WAIT",
       confidence: 0,
-
       reason:
         analysis.rejectionReason ||
         "TECHNICAL_FILTER_FAILED",
-
       approved: false
     };
   }
 
-  stats.diagnostics.aiCalls++;
-
-  const ai = await callAI(
-    buildAIPrompt(analysis)
-  );
-
-  if (!ai.ok) {
+  if (!ai || !ai.ok) {
     stats.diagnostics.proRejected++;
 
     return {
       status: "AI_UNAVAILABLE",
       decision: "WAIT",
       confidence: 0,
-      reason: ai.error,
+      reason: ai?.error || "AI_UNAVAILABLE",
       approved: false
     };
   }
-
-  stats.diagnostics.aiSuccess++;
 
   const approved =
     ai.decision === analysis.side &&
@@ -2698,20 +2687,15 @@ async function reviewPro(analysis) {
 
   if (approved) {
     stats.diagnostics.proApproved++;
-
   } else {
     stats.diagnostics.proRejected++;
   }
 
   return {
     status: approved ? "APPROVED" : "REJECTED",
-
     decision: ai.decision,
-
     confidence: ai.confidence,
-
     reason: ai.reason,
-
     approved
   };
 }
