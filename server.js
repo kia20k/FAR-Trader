@@ -2699,12 +2699,11 @@ function reviewPro(analysis, ai) {
     approved
   };
 }
-
 // ======================================================
-// AI IDEA REVIEW
+// AI IDEA REVIEW — SHARED AI RESULT
 // ======================================================
 
-async function reviewIdea(analysis) {
+function reviewIdea(analysis, ai) {
   if (!analysis.technicalReady) {
     stats.diagnostics.aiIdeaRejected++;
 
@@ -2713,20 +2712,13 @@ async function reviewIdea(analysis) {
       decision: "WAIT",
       confidence: 0,
       tradable: false,
-
       reason:
         analysis.rejectionReason ||
         "TECHNICAL_FILTER_FAILED"
     };
   }
 
-  stats.diagnostics.aiCalls++;
-
-  const ai = await callAI(
-    buildAIPrompt(analysis)
-  );
-
-  if (!ai.ok) {
+  if (!ai || !ai.ok) {
     stats.diagnostics.aiIdeaRejected++;
 
     return {
@@ -2734,11 +2726,9 @@ async function reviewIdea(analysis) {
       decision: "WAIT",
       confidence: 0,
       tradable: false,
-      reason: ai.error
+      reason: ai?.error || "AI_UNAVAILABLE"
     };
   }
-
-  stats.diagnostics.aiSuccess++;
 
   const matchingSide =
     ai.decision === analysis.side;
@@ -2752,7 +2742,6 @@ async function reviewIdea(analysis) {
 
   if (tradable) {
     stats.diagnostics.aiIdeaTradable++;
-
   } else {
     stats.diagnostics.aiIdeaRejected++;
   }
