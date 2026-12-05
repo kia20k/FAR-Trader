@@ -1540,8 +1540,11 @@ function findConfirmedSwingBefore(
 // ======================================================
 
 function analyzeStructure15M(candles) {
-  const swingsHigh = findSwingHighs(candles);
+  if (!Array.isArray(candles) || candles.length < 60) {
+    throw new Error("INSUFFICIENT_15M_CANDLES");
+  }
 
+  const swingsHigh = findSwingHighs(candles);
   const swingsLow = findSwingLows(candles);
 
   const lastHigh =
@@ -1567,20 +1570,24 @@ function analyzeStructure15M(candles) {
   );
 
   let bullishBOS = false;
-
   let bearishBOS = false;
 
   let bosLevel = 0;
-
   let bosTime = null;
-
   let bosAgeCandles = null;
-
   let bosSwingTime = null;
+
+  const configuredLookback =
+    Number(BOS_LOOKBACK_CANDLES) || 4;
+
+  const lookback = Math.max(
+    8,
+    configuredLookback
+  );
 
   const startIndex = Math.max(
     1,
-    candles.length - BOS_LOOKBACK_CANDLES
+    candles.length - lookback
   );
 
   for (
@@ -1589,7 +1596,6 @@ function analyzeStructure15M(candles) {
     i++
   ) {
     const breakoutCandle = candles[i];
-
     const previousCandle = candles[i - 1];
 
     const confirmedHigh =
@@ -1608,25 +1614,19 @@ function analyzeStructure15M(candles) {
 
     const bullishBreak =
       confirmedHigh &&
-      previousCandle.close <=
-        confirmedHigh.price &&
-      breakoutCandle.close >
-        confirmedHigh.price;
+      previousCandle.close <= confirmedHigh.price &&
+      breakoutCandle.close > confirmedHigh.price;
 
     const bearishBreak =
       confirmedLow &&
-      previousCandle.close >=
-        confirmedLow.price &&
-      breakoutCandle.close <
-        confirmedLow.price;
+      previousCandle.close >= confirmedLow.price &&
+      breakoutCandle.close < confirmedLow.price;
 
     if (bullishBreak) {
       bullishBOS = true;
-
       bearishBOS = false;
 
       bosLevel = confirmedHigh.price;
-
       bosTime = breakoutCandle.time;
 
       bosSwingTime =
@@ -1638,11 +1638,9 @@ function analyzeStructure15M(candles) {
 
     if (bearishBreak) {
       bearishBOS = true;
-
       bullishBOS = false;
 
       bosLevel = confirmedLow.price;
-
       bosTime = breakoutCandle.time;
 
       bosSwingTime =
@@ -1653,34 +1651,55 @@ function analyzeStructure15M(candles) {
     }
   }
 
+  // شکست فقط تا زمانی معتبر است که قیمت
+  // سطح شکسته‌شده را حفظ کرده باشد.
+
+  const currentClose = candles.at(-1).close;
+
+  if (
+    bullishBOS &&
+    currentClose <= bosLevel
+  ) {
+    bullishBOS = false;
+  }
+
+  if (
+    bearishBOS &&
+    currentClose >= bosLevel
+  ) {
+    bearishBOS = false;
+  }
+
+  if (!bullishBOS && !bearishBOS) {
+    bosLevel = 0;
+    bosTime = null;
+    bosSwingTime = null;
+    bosAgeCandles = null;
+  }
+
   let structure = "NEUTRAL";
 
   if (bullishBOS) {
     structure = "BULLISH_BOS";
-
   } else if (bearishBOS) {
     structure = "BEARISH_BOS";
   }
 
   return {
-    price: candles.at(-1).close,
+    price: currentClose,
 
     structure,
 
     bullishBOS,
-
     bearishBOS,
 
     support,
-
     resistance,
 
     lastHigh,
-
     lastLow,
 
     previousHigh,
-
     previousLow,
 
     swingHighLevels: swingsHigh.map(
@@ -1692,11 +1711,8 @@ function analyzeStructure15M(candles) {
     ),
 
     bosLevel,
-
     bosTime,
-
     bosSwingTime,
-
     bosAgeCandles,
 
     candleTime: candles.at(-1).time
