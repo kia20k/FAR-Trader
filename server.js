@@ -1518,7 +1518,9 @@ function findConfirmedSwingBefore(
     breakoutIndex
   );
 
-  if (prefix.length < 10) return null;
+  if (prefix.length < 10) {
+    return null;
+  }
 
   const swings =
     type === "HIGH"
