@@ -1724,20 +1724,21 @@ function analyzeStructure15M(candles) {
 // ======================================================
 
 function analyzeEntry5M(candles, trend) {
-  if (candles.length < 20) {
+  if (
+    !Array.isArray(candles) ||
+    candles.length < 20
+  ) {
     throw new Error(
       "INSUFFICIENT_5M_CANDLES"
     );
   }
 
   const last = candles.at(-1);
-
   const previous = candles.at(-2);
 
   const closes = candles.map(c => c.close);
 
   const rsi = calculateRSI(closes);
-
   const atr = calculateATR(candles);
 
   const bullishCandle =
@@ -1748,36 +1749,77 @@ function analyzeEntry5M(candles, trend) {
     last.close < last.open &&
     last.close < previous.low;
 
+  // تأیید پولبک صعودی
+  const bullishPullback =
+    last.close > last.open &&
+    last.close > previous.close &&
+    last.low <= previous.low &&
+    last.close >
+      (last.high + last.low) / 2;
+
+  // تأیید پولبک نزولی
+  const bearishPullback =
+    last.close < last.open &&
+    last.close < previous.close &&
+    last.high >= previous.high &&
+    last.close <
+      (last.high + last.low) / 2;
+
   let side = "WAIT";
+  let entryType = "NONE";
 
-  if (
-    trend === "BULLISH" &&
-    bullishCandle &&
-    rsi >= 50 &&
-    rsi <= 70
-  ) {
-    side = "BUY";
-  }
+  if (trend === "BULLISH") {
 
-  if (
-    trend === "BEARISH" &&
-    bearishCandle &&
-    rsi >= 30 &&
-    rsi <= 50
-  ) {
-    side = "SELL";
+    if (
+      bullishCandle &&
+      rsi >= 50 &&
+      rsi <= 70
+    ) {
+      side = "BUY";
+      entryType = "BREAKOUT";
+
+    } else if (
+      bullishPullback &&
+      rsi >= 45 &&
+      rsi <= 70
+    ) {
+      side = "BUY";
+      entryType = "PULLBACK";
+    }
+
+  } else if (trend === "BEARISH") {
+
+    if (
+      bearishCandle &&
+      rsi >= 30 &&
+      rsi <= 50
+    ) {
+      side = "SELL";
+      entryType = "BREAKOUT";
+
+    } else if (
+      bearishPullback &&
+      rsi >= 30 &&
+      rsi <= 55
+    ) {
+      side = "SELL";
+      entryType = "PULLBACK";
+    }
   }
 
   return {
     side,
 
-    rsi,
+    entryType,
 
+    rsi,
     atr,
 
     bullishCandle,
-
     bearishCandle,
+
+    bullishPullback,
+    bearishPullback,
 
     entry: last.close,
 
