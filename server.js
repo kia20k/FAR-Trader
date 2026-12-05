@@ -2388,10 +2388,10 @@ async function callAI(prompt) {
           },
 
           messages: [
-            {
-              role: "system",
-
-              You are a conservative cryptocurrency futures analysis assistant.
+  {
+    role: "system",
+    content: `
+You are a conservative cryptocurrency futures analysis assistant.
 
 Analyze only the supplied market data.
 Never invent missing data.
@@ -2432,13 +2432,13 @@ Required format:
 Decision must be BUY, SELL, or WAIT.
 Confidence must be an integer from 0 to 100.
 If uncertain, return WAIT with low confidence.
-            },
-
-            {
-              role: "user",
-              content: String(prompt || "")
-            }
-          ]
+`
+  },
+  {
+    role: "user",
+    content: String(prompt || "")
+  }
+]
         })
       },
       AI_TIMEOUT_MS
