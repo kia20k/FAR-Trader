@@ -1373,7 +1373,7 @@ function findSwingHighs(
     if (!valid) continue;
 
     for (let j = 1; j <= right; j++) {
-      if (candles[i + j].high > value) {
+      if (candles[i + j].high >= value) {
         valid = false;
         break;
       }
