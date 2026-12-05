@@ -1702,14 +1702,13 @@ function analyzeStructure15M(candles) {
     previousHigh,
     previousLow,
 
-    swingHighLevels: swingsHigh.map(
-      s => s.price
-    ),
+    swingHighLevels: swingsHigh
+  .filter(s => s.index >= candles.length - 40)
+  .map(s => s.price),
 
-    swingLowLevels: swingsLow.map(
-      s => s.price
-    ),
-
+swingLowLevels: swingsLow
+  .filter(s => s.index >= candles.length - 40)
+  .map(s => s.price),
     bosLevel,
     bosTime,
     bosSwingTime,
