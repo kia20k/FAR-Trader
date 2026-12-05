@@ -1420,7 +1420,7 @@ function findSwingLows(
     if (!valid) continue;
 
     for (let j = 1; j <= right; j++) {
-      if (candles[i + j].low < value) {
+      if (candles[i + j].low <= value) {
         valid = false;
         break;
       }
