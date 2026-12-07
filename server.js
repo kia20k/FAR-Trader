@@ -3767,8 +3767,34 @@ app.get("/api/vapid", (req, res) => {
 });
 
 // ======================================================
-// PUSH SUBSCRIPTION VALIDATION
+// PUSH SUBSCRIPTION VALIDATION — SSRF PROTECTION
 // ======================================================
+
+function isAllowedPushHost(hostname) {
+  const host = String(hostname || "").toLowerCase();
+
+  const exactHosts = new Set([
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "web.push.apple.com"
+  ]);
+
+  if (exactHosts.has(host)) {
+    return true;
+  }
+
+  // Windows Push: فقط دامنه معتبر و زیردامنه‌های آن
+  const windowsHost = "notify.windows.com";
+
+  if (
+    host === windowsHost ||
+    host.endsWith("." + windowsHost)
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 function isValidPushSubscription(subscription) {
   if (
@@ -3794,13 +3820,35 @@ function isValidPushSubscription(subscription) {
       return false;
     }
 
+    if (
+      endpointURL.username ||
+      endpointURL.password ||
+      endpointURL.port ||
+      endpointURL.hash ||
+      endpointURL.search
+    ) {
+      return false;
+    }
+
+    if (!isAllowedPushHost(endpointURL.hostname)) {
+      return false;
+    }
+
+    if (
+      !endpointURL.pathname ||
+      endpointURL.pathname === "/"
+    ) {
+      return false;
+    }
+
   } catch {
     return false;
   }
 
   if (
     !subscription.keys ||
-    typeof subscription.keys !== "object"
+    typeof subscription.keys !== "object" ||
+    Array.isArray(subscription.keys)
   ) {
     return false;
   }
@@ -3823,7 +3871,6 @@ function isValidPushSubscription(subscription) {
 
   return true;
 }
-
 // ======================================================
 // PUSH SUBSCRIPTION
 // ======================================================
