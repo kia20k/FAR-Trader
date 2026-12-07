@@ -2994,11 +2994,16 @@ if (
 }
 
 // ======================================================
-// SEND PUSH
+// SEND PUSH — VALIDATE AGAIN BEFORE OUTBOUND REQUEST
 // ======================================================
 
 async function sendPush(subscription, payload) {
   if (!vapidConfigured) {
+    return false;
+  }
+
+  if (!isValidPushSubscription(subscription)) {
+    console.warn("INVALID PUSH SUBSCRIPTION REJECTED");
     return false;
   }
 
@@ -3027,7 +3032,6 @@ async function sendPush(subscription, payload) {
     return false;
   }
 }
-
 // ======================================================
 // NOTIFY PRO SIGNAL
 // PREVENT DUPLICATE SIGNAL NOTIFICATIONS
