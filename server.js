@@ -55,6 +55,100 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: "1mb" }));
 
 // ======================================================
+// API RATE LIMITING
+// ======================================================
+
+// Render runs behind a trusted reverse proxy.
+// Trust only one proxy hop.
+app.set("trust proxy", 1);
+
+const rateLimitStore = new Map();
+
+function rateLimit(options) {
+  const windowMs = options.windowMs;
+  const maxRequests = options.maxRequests;
+  const keyPrefix = options.keyPrefix;
+
+  return (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+
+    const key = `${keyPrefix}:${ip}`;
+    const currentTime = now();
+
+    let record = rateLimitStore.get(key);
+
+    if (
+      !record ||
+      currentTime >= record.resetAt
+    ) {
+      record = {
+        count: 0,
+        resetAt: currentTime + windowMs
+      };
+    }
+
+    if (record.count >= maxRequests) {
+      const retryAfter = Math.max(
+        1,
+        Math.ceil(
+          (record.resetAt - currentTime) / 1000
+        )
+      );
+
+      res.setHeader("Retry-After", String(retryAfter));
+
+      return res.status(429).json({
+        ok: false,
+        error: "RATE_LIMIT_EXCEEDED",
+        retryAfter
+      });
+    }
+
+    record.count++;
+
+    rateLimitStore.set(key, record);
+
+    next();
+  };
+}
+
+// پاک‌سازی دوره‌ای حافظه محدودکننده
+const rateLimitCleanupTimer = setInterval(() => {
+  const currentTime = now();
+
+  for (const [key, record] of rateLimitStore.entries()) {
+    if (currentTime >= record.resetAt) {
+      rateLimitStore.delete(key);
+    }
+  }
+}, 60 * 1000);
+
+rateLimitCleanupTimer.unref();
+
+const scanRateLimit = rateLimit({
+  keyPrefix: "scan",
+  windowMs: 30 * 1000,
+  maxRequests: 1
+});
+
+const testPushRateLimit = rateLimit({
+  keyPrefix: "test-push",
+  windowMs: 60 * 1000,
+  maxRequests: 1
+});
+
+const subscribeRateLimit = rateLimit({
+  keyPrefix: "subscribe",
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 10
+});
+
+const unsubscribeRateLimit = rateLimit({
+  keyPrefix: "unsubscribe",
+  windowMs: 60 * 1000,
+  maxRequests: 20
+});
+// ======================================================
 // CONFIGURATION
 // ======================================================
 
