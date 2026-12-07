@@ -4026,6 +4026,13 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
   }
 
   const index = subscriptions.findIndex(
+    if (index < 0 && subscriptions.length >= 200) {
+  return res.status(429).json({
+    ok: false,
+    error: "SUBSCRIPTION_LIMIT_REACHED",
+    maximum: 200
+  });
+}
     s => s.endpoint === subscription.endpoint
   );
 
