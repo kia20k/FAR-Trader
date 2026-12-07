@@ -4025,33 +4025,32 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
     });
   }
 
-  const index = subscriptions.findIndex(
-  s => s.endpoint === subscription.endpoint
+const index = subscriptions.findIndex(
+s => s.endpoint === subscription.endpoint
 );
 
 if (index < 0 && subscriptions.length >= 200) {
-  return res.status(429).json({
-    ok: false,
-    error: "SUBSCRIPTION_LIMIT_REACHED",
-    maximum: 200
-  });
+return res.status(429).json({
+ok: false,
+error: "SUBSCRIPTION_LIMIT_REACHED",
+maximum: 200
+});
 }
 
 if (index >= 0) {
-  subscriptions[index] = subscription;
+subscriptions[index] = subscription;
 } else {
-  subscriptions.push(subscription);
+subscriptions.push(subscription);
 }
 
 const saved = saveSubscriptions();
 
 return res.json({
-  ok: saved,
-  subscribed: saved,
-  total: subscriptions.length,
-  persisted: saved
+ok: saved,
+subscribed: saved,
+total: subscriptions.length,
+persisted: saved
 });
-
 // ======================================================
 // REMOVE PUSH SUBSCRIPTION
 // ======================================================
