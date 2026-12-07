@@ -2163,9 +2163,26 @@ const slRounded = roundPriceToTick(
 
   const tpMode = side === "BUY" ? "ceil" : "floor";
 
-  const tp1 = roundPriceToTick(tp1Raw, tick, tpMode);
-  const tp2 = roundPriceToTick(tp2Raw, tick, tpMode);
-  const tp3 = roundPriceToTick(tp3Raw, tick, tpMode);
+  const tp1 = roundPriceToTick(
+  tp1Raw,
+  tick,
+  tpMode,
+  rawTick
+);
+
+const tp2 = roundPriceToTick(
+  tp2Raw,
+  tick,
+  tpMode,
+  rawTick
+);
+
+const tp3 = roundPriceToTick(
+  tp3Raw,
+  tick,
+  tpMode,
+  rawTick
+);
 
   const levels = {
     entry: entryRounded,
