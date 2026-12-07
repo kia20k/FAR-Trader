@@ -3128,14 +3128,15 @@ async function sendPush(subscription, payload) {
 }
 // ======================================================
 // NOTIFY PRO SIGNAL
-// PREVENT DUPLICATE SIGNAL NOTIFICATIONS
+// PER-SUBSCRIPTION DEDUPLICATION
 // ======================================================
 
 async function notifyProSignal(signal) {
   if (!vapidConfigured || subscriptions.length === 0) {
     return {
       sent: 0,
-      skipped: true
+      skipped: true,
+      failed: 0
     };
   }
 
@@ -3150,11 +3151,14 @@ async function notifyProSignal(signal) {
     candleTime
   ].join("|");
 
+  // سازگاری با تاریخچه نسخه قبلی:
+  // کلیدهای قدیمی global همچنان ارسال مجدد نمی‌شوند.
   if (pushNotified.includes(notificationKey)) {
     return {
       sent: 0,
       skipped: true,
-      reason: "DUPLICATE_SIGNAL"
+      failed: 0,
+      reason: "LEGACY_DUPLICATE_SIGNAL"
     };
   }
 
@@ -3177,31 +3181,69 @@ async function notifyProSignal(signal) {
   };
 
   let sent = 0;
+  let skipped = 0;
+  let failed = 0;
 
   for (const subscription of [...subscriptions]) {
-    const ok = await sendPush(subscription, payload);
+    const endpoint = subscription?.endpoint;
 
-    if (ok) sent++;
-  }
-
-  // فقط در صورت موفقیت حداقل یک ارسال،
-  // سیگنال به تاریخچه اعلان‌ها اضافه می‌شود.
-
-  if (sent > 0) {
-    pushNotified.push(notificationKey);
-
-    if (pushNotified.length > MAX_PUSH_HISTORY) {
-      pushNotified = pushNotified.slice(
-        -MAX_PUSH_HISTORY
-      );
+    if (
+      typeof endpoint !== "string" ||
+      !endpoint
+    ) {
+      failed++;
+      continue;
     }
 
-    savePushNotified();
+    const endpointHash = crypto
+      .createHash("sha256")
+      .update(endpoint)
+      .digest("hex");
+
+    const subscriptionNotificationKey =
+      `${notificationKey}|${endpointHash}`;
+
+    // فقط دستگاهی که قبلاً اعلان را دریافت کرده رد می‌شود.
+    if (
+      pushNotified.includes(
+        subscriptionNotificationKey
+      )
+    ) {
+      skipped++;
+      continue;
+    }
+
+    const ok = await sendPush(
+      subscription,
+      payload
+    );
+
+    if (ok) {
+      sent++;
+
+      // ثبت فوری موفقیت هر دستگاه
+      pushNotified.push(
+        subscriptionNotificationKey
+      );
+
+      if (pushNotified.length > MAX_PUSH_HISTORY) {
+        pushNotified = pushNotified.slice(
+          -MAX_PUSH_HISTORY
+        );
+      }
+
+      savePushNotified();
+
+    } else {
+      failed++;
+    }
   }
 
   return {
     sent,
-    skipped: false
+    skipped,
+    failed,
+    total: subscriptions.length
   };
 }
 
