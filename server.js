@@ -3837,7 +3837,7 @@ app.get("/api/ai-ideas", (req, res) => {
 // MANUAL SCAN
 // ======================================================
 
-app.get("/api/scan", async (req, res) => {
+app.get("/api/scan", scanRateLimit, async (req, res) => {
   try {
     if (isScanning) {
       return res.status(409).json({
