@@ -4015,7 +4015,7 @@ function isValidPushSubscription(subscription) {
 // PUSH SUBSCRIPTION
 // ======================================================
 
-app.post("/api/subscribe", (req, res) => {
+app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
   const subscription = req.body;
 
   if (!isValidPushSubscription(subscription)) {
