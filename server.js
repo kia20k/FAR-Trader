@@ -4050,7 +4050,7 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
 // REMOVE PUSH SUBSCRIPTION
 // ======================================================
 
-app.post("/api/unsubscribe", (req, res) => {
+app.post("/api/unsubscribe", unsubscribeRateLimit, (req, res) => {
   const endpoint = req.body?.endpoint;
 
   if (
