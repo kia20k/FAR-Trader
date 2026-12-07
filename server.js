@@ -4026,31 +4026,30 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
   }
 
   const index = subscriptions.findIndex(
-    if (index < 0 && subscriptions.length >= 200) {
+  s => s.endpoint === subscription.endpoint
+);
+
+if (index < 0 && subscriptions.length >= 200) {
   return res.status(429).json({
     ok: false,
     error: "SUBSCRIPTION_LIMIT_REACHED",
     maximum: 200
   });
 }
-    s => s.endpoint === subscription.endpoint
-  );
 
-  if (index >= 0) {
-    subscriptions[index] = subscription;
+if (index >= 0) {
+  subscriptions[index] = subscription;
+} else {
+  subscriptions.push(subscription);
+}
 
-  } else {
-    subscriptions.push(subscription);
-  }
+const saved = saveSubscriptions();
 
-  const saved = saveSubscriptions();
-
-  return res.json({
-    ok: saved,
-    subscribed: saved,
-    total: subscriptions.length,
-    persisted: saved
-  });
+return res.json({
+  ok: saved,
+  subscribed: saved,
+  total: subscriptions.length,
+  persisted: saved
 });
 
 // ======================================================
