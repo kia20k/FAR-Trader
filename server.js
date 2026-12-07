@@ -308,6 +308,11 @@ const SUBSCRIPTIONS_FILE = path.join(
   "push-subscriptions.json"
 );
 
+const PUSH_NOTIFIED_FILE = path.join(
+  DATA_DIR,
+  "push-notified.json"
+);
+
 function loadJSON(file, fallback = []) {
   try {
     if (!fs.existsSync(file)) return fallback;
@@ -371,6 +376,14 @@ subscriptions = loadJSON(
   []
 );
 
+// نگهداری تاریخچه اعلان‌ها برای جلوگیری از اعلان تکراری
+let pushNotified = loadJSON(
+  PUSH_NOTIFIED_FILE,
+  []
+);
+
+const MAX_PUSH_HISTORY = 5000;
+
 function saveLedgers() {
   saveJSON(PRO_LEDGER_FILE, proLedger);
   saveJSON(AI_LEDGER_FILE, aiLedger);
@@ -380,6 +393,13 @@ function saveSubscriptions() {
   return saveJSON(
     SUBSCRIPTIONS_FILE,
     subscriptions
+  );
+}
+
+function savePushNotified() {
+  return saveJSON(
+    PUSH_NOTIFIED_FILE,
+    pushNotified
   );
 }
 
@@ -480,12 +500,45 @@ async function fetchJSON(
 
     const responseText = await response.text();
 
-    let data;
+    const retryAfter = response.headers.get(
+      "retry-after"
+    );
+
+    let data = null;
+
+    let parseError = false;
 
     try {
       data = JSON.parse(responseText);
 
     } catch {
+      parseError = true;
+    }
+
+    // ابتدا وضعیت HTTP بررسی می‌شود؛
+    // پاسخ غیر JSON نیز باید وضعیت واقعی HTTP را حفظ کند.
+
+    if (!response.ok) {
+      const error = new Error(
+        `HTTP_${response.status}: ${
+          parseError
+            ? responseText.slice(0, 300)
+            : String(
+                data?.retMsg ||
+                data?.message ||
+                responseText
+              ).slice(0, 300)
+        }`
+      );
+
+      error.status = response.status;
+
+      error.retryAfter = retryAfter;
+
+      throw error;
+    }
+
+    if (parseError) {
       const error = new Error(
         `INVALID_JSON_RESPONSE_HTTP_${response.status}`
       );
@@ -495,27 +548,15 @@ async function fetchJSON(
       throw error;
     }
 
-    if (!response.ok) {
-      const error = new Error(
-        `HTTP_${response.status}: ${String(
-          data.retMsg || responseText
-        ).slice(0, 300)}`
-      );
-
-      error.status = response.status;
-
-      error.retryAfter = response.headers.get(
-        "retry-after"
-      );
-
-      throw error;
-    }
-
     return data;
 
   } catch (error) {
     if (error.name === "AbortError") {
-      throw new Error("REQUEST_TIMEOUT");
+      const timeoutError = new Error("REQUEST_TIMEOUT");
+
+      timeoutError.code = "REQUEST_TIMEOUT";
+
+      throw timeoutError;
     }
 
     throw error;
@@ -533,6 +574,8 @@ function isRateLimitError(error) {
   const message = String(error?.message || "");
 
   return (
+    Number(error?.status) === 429 ||
+    Number(error?.retCode) === 10006 ||
     message.includes("10006") ||
     message.includes("HTTP_429") ||
     message.includes("Too many visits") ||
@@ -543,29 +586,43 @@ function isRateLimitError(error) {
 function isRetryableError(error) {
   const message = String(error?.message || "");
 
+  const status = Number(error?.status);
+
   return (
     isRateLimitError(error) ||
-    message.includes("HTTP_500") ||
-    message.includes("HTTP_502") ||
-    message.includes("HTTP_503") ||
-    message.includes("HTTP_504") ||
-    message.includes("INVALID_JSON_RESPONSE_HTTP_502") ||
-    message.includes("INVALID_JSON_RESPONSE_HTTP_503") ||
-    message.includes("INVALID_JSON_RESPONSE_HTTP_504") ||
+    status === 408 ||
+    status === 425 ||
+    (status >= 500 && status <= 599) ||
     message.includes("REQUEST_TIMEOUT") ||
-    message.includes("fetch failed")
+    message.includes("fetch failed") ||
+    message.includes("ECONNRESET") ||
+    message.includes("ECONNREFUSED") ||
+    message.includes("ETIMEDOUT")
   );
 }
 
 function getRetryDelay(error, attempt) {
-  if (
-    error?.retryAfter &&
-    Number.isFinite(Number(error.retryAfter))
-  ) {
-    return Math.max(
-      1000,
-      Number(error.retryAfter) * 1000
-    );
+  if (error?.retryAfter) {
+    const retrySeconds = Number(error.retryAfter);
+
+    if (
+      Number.isFinite(retrySeconds) &&
+      retrySeconds > 0
+    ) {
+      return Math.max(
+        1000,
+        retrySeconds * 1000
+      );
+    }
+
+    const retryDate = Date.parse(error.retryAfter);
+
+    if (Number.isFinite(retryDate)) {
+      return Math.max(
+        1000,
+        retryDate - now()
+      );
+    }
   }
 
   if (isRateLimitError(error)) {
@@ -603,7 +660,6 @@ function scheduleBybitRequest(task) {
       return await task();
 
     } finally {
-      // فاصله درخواست از پایان درخواست قبلی محاسبه می‌شود.
       nextBybitRequestAt =
         now() + BYBIT_MIN_REQUEST_GAP_MS;
     }
@@ -652,7 +708,9 @@ async function bybitPublicGET(
         !result.result
       ) {
         const error = new Error(
-          `BYBIT_PUBLIC_ERROR_${result?.retCode}: ${result?.retMsg || "INVALID_RESULT"}`
+          `BYBIT_PUBLIC_ERROR_${result?.retCode}: ${
+            result?.retMsg || "INVALID_RESULT"
+          }`
         );
 
         error.retCode = result?.retCode;
@@ -1487,7 +1545,6 @@ function analyzeStructure15M(candles) {
   let bosAgeCandles = null;
   let bosSwingTime = null;
 
-  // دقیقاً همان تعداد تنظیم‌شده بررسی می‌شود.
   const lookback = Math.max(
     1,
     Math.floor(Number(BOS_LOOKBACK_CANDLES) || 4)
@@ -1560,9 +1617,6 @@ function analyzeStructure15M(candles) {
   }
 
   const currentClose = candles.at(-1).close;
-
-  // اگر قیمت سطح شکسته‌شده را از دست داده باشد،
-  // شکست دیگر معتبر نیست.
 
   if (
     bullishBOS &&
@@ -2222,7 +2276,6 @@ async function analyzeSymbol(symbol) {
       structureMatches &&
       entry.atr > 0;
 
-    // برای WAIT محاسبه سطح معامله انجام نمی‌شود.
     const levels = technicalCondition
       ? calculateTradeLevels({
           side,
@@ -2564,17 +2617,20 @@ If uncertain, return WAIT with low confidence.
       throw new Error("INVALID_AI_DECISION");
     }
 
-    const rawConfidence = Number(parsed.confidence);
+    // confidence باید عدد صحیح واقعی باشد.
+    // null، رشته خالی و boolean نباید به عدد تبدیل شوند.
 
-    if (!Number.isFinite(rawConfidence)) {
+    if (
+      typeof parsed.confidence !== "number" ||
+      !Number.isFinite(parsed.confidence) ||
+      !Number.isInteger(parsed.confidence) ||
+      parsed.confidence < 0 ||
+      parsed.confidence > 100
+    ) {
       throw new Error("INVALID_AI_CONFIDENCE");
     }
 
-    const confidence = clamp(
-      Math.round(rawConfidence),
-      0,
-      100
-    );
+    const confidence = parsed.confidence;
 
     return {
       ok: true,
@@ -2861,6 +2917,8 @@ const VAPID_PUBLIC_KEY =
 const VAPID_PRIVATE_KEY =
   process.env.VAPID_PRIVATE_KEY || "";
 
+let vapidConfigured = false;
+
 if (
   VAPID_PUBLIC_KEY &&
   VAPID_PRIVATE_KEY
@@ -2873,6 +2931,8 @@ if (
       VAPID_PRIVATE_KEY
     );
 
+    vapidConfigured = true;
+
   } catch (error) {
     console.error("VAPID ERROR:", error.message);
   }
@@ -2883,10 +2943,7 @@ if (
 // ======================================================
 
 async function sendPush(subscription, payload) {
-  if (
-    !VAPID_PUBLIC_KEY ||
-    !VAPID_PRIVATE_KEY
-  ) {
+  if (!vapidConfigured) {
     return false;
   }
 
@@ -2918,9 +2975,36 @@ async function sendPush(subscription, payload) {
 
 // ======================================================
 // NOTIFY PRO SIGNAL
+// PREVENT DUPLICATE SIGNAL NOTIFICATIONS
 // ======================================================
 
 async function notifyProSignal(signal) {
+  if (!vapidConfigured || subscriptions.length === 0) {
+    return {
+      sent: 0,
+      skipped: true
+    };
+  }
+
+  const candleTime =
+    signal.candleTimes?.m5 ||
+    signal.entryData?.candleTime ||
+    signal.updatedAt;
+
+  const notificationKey = [
+    signal.symbol,
+    signal.side,
+    candleTime
+  ].join("|");
+
+  if (pushNotified.includes(notificationKey)) {
+    return {
+      sent: 0,
+      skipped: true,
+      reason: "DUPLICATE_SIGNAL"
+    };
+  }
+
   const payload = {
     title: "FAROGH TRADER PRO",
 
@@ -2939,9 +3023,33 @@ async function notifyProSignal(signal) {
     }
   };
 
+  let sent = 0;
+
   for (const subscription of [...subscriptions]) {
-    await sendPush(subscription, payload);
+    const ok = await sendPush(subscription, payload);
+
+    if (ok) sent++;
   }
+
+  // فقط در صورت موفقیت حداقل یک ارسال،
+  // سیگنال به تاریخچه اعلان‌ها اضافه می‌شود.
+
+  if (sent > 0) {
+    pushNotified.push(notificationKey);
+
+    if (pushNotified.length > MAX_PUSH_HISTORY) {
+      pushNotified = pushNotified.slice(
+        -MAX_PUSH_HISTORY
+      );
+    }
+
+    savePushNotified();
+  }
+
+  return {
+    sent,
+    skipped: false
+  };
 }
 
 // ======================================================
@@ -3119,6 +3227,35 @@ async function runScan() {
       );
     }
 
+    // اسکن نیمه‌کاره نباید اسکن موفق محسوب شود.
+
+    if (
+      shuttingDown ||
+      scanCompletedSymbols !== scanTotalSymbols
+    ) {
+      lastScanError = "SCAN_INTERRUPTED_BY_SHUTDOWN";
+
+      scanDurationMs = now() - startedAt;
+
+      console.warn(
+        "SCAN INTERRUPTED:",
+        scanCompletedSymbols,
+        "/",
+        scanTotalSymbols
+      );
+
+      return {
+        ok: false,
+        status: "SCAN_INTERRUPTED_BY_SHUTDOWN",
+
+        symbolsScanned: scanCompletedSymbols,
+
+        totalSymbols: scanTotalSymbols,
+
+        durationMs: scanDurationMs
+      };
+    }
+
     stats.scans++;
 
     lastScanTime = new Date().toISOString();
@@ -3216,7 +3353,7 @@ function scheduleNextScan() {
 
   scanTimer = setTimeout(async () => {
     try {
-      if (!isScanning) {
+      if (!isScanning && !shuttingDown) {
         await runScan();
       }
 
@@ -3242,6 +3379,8 @@ async function startScanner() {
     clearTimeout(scanTimer);
     scanTimer = null;
   }
+
+  if (shuttingDown) return;
 
   console.log(
     "SCANNER STARTED — TARGET 60 SECOND START INTERVAL"
@@ -3432,20 +3571,16 @@ app.get("/api/status", (req, res) => {
         )
       },
 
-      pushConfigured: Boolean(
-        VAPID_PUBLIC_KEY &&
-        VAPID_PRIVATE_KEY
-      ),
+      pushConfigured: vapidConfigured,
 
       subscriptions: subscriptions.length,
 
       push: {
-        configured: Boolean(
-          VAPID_PUBLIC_KEY &&
-          VAPID_PRIVATE_KEY
-        ),
+        configured: vapidConfigured,
 
-        subscriptions: subscriptions.length
+        subscriptions: subscriptions.length,
+
+        notifiedHistory: pushNotified.length
       }
     });
 
@@ -3518,6 +3653,12 @@ app.get("/api/scan", async (req, res) => {
 
     const result = await runScan();
 
+    if (
+      result.status === "SCAN_ALREADY_RUNNING"
+    ) {
+      return res.status(409).json(result);
+    }
+
     res.json(result);
 
   } catch (error) {
@@ -3571,19 +3712,71 @@ app.get("/api/vapid", (req, res) => {
 });
 
 // ======================================================
+// PUSH SUBSCRIPTION VALIDATION
+// ======================================================
+
+function isValidPushSubscription(subscription) {
+  if (
+    !subscription ||
+    typeof subscription !== "object" ||
+    Array.isArray(subscription)
+  ) {
+    return false;
+  }
+
+  if (
+    typeof subscription.endpoint !== "string" ||
+    subscription.endpoint.length < 10 ||
+    subscription.endpoint.length > 4096
+  ) {
+    return false;
+  }
+
+  try {
+    const endpointURL = new URL(subscription.endpoint);
+
+    if (endpointURL.protocol !== "https:") {
+      return false;
+    }
+
+  } catch {
+    return false;
+  }
+
+  if (
+    !subscription.keys ||
+    typeof subscription.keys !== "object"
+  ) {
+    return false;
+  }
+
+  if (
+    typeof subscription.keys.p256dh !== "string" ||
+    subscription.keys.p256dh.length < 20 ||
+    subscription.keys.p256dh.length > 512
+  ) {
+    return false;
+  }
+
+  if (
+    typeof subscription.keys.auth !== "string" ||
+    subscription.keys.auth.length < 10 ||
+    subscription.keys.auth.length > 256
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+// ======================================================
 // PUSH SUBSCRIPTION
 // ======================================================
 
 app.post("/api/subscribe", (req, res) => {
   const subscription = req.body;
 
-  if (
-    !subscription ||
-    !subscription.endpoint ||
-    !subscription.keys ||
-    !subscription.keys.p256dh ||
-    !subscription.keys.auth
-  ) {
+  if (!isValidPushSubscription(subscription)) {
     return res.status(400).json({
       ok: false,
       error: "INVALID_SUBSCRIPTION"
@@ -3605,7 +3798,7 @@ app.post("/api/subscribe", (req, res) => {
 
   return res.json({
     ok: saved,
-    subscribed: true,
+    subscribed: saved,
     total: subscriptions.length,
     persisted: saved
   });
@@ -3618,7 +3811,11 @@ app.post("/api/subscribe", (req, res) => {
 app.post("/api/unsubscribe", (req, res) => {
   const endpoint = req.body?.endpoint;
 
-  if (!endpoint) {
+  if (
+    typeof endpoint !== "string" ||
+    endpoint.length < 10 ||
+    endpoint.length > 4096
+  ) {
     return res.status(400).json({
       ok: false,
       error: "ENDPOINT_REQUIRED"
@@ -3647,6 +3844,15 @@ app.post("/api/unsubscribe", (req, res) => {
 // ======================================================
 
 app.post("/api/test-push", async (req, res) => {
+  if (!vapidConfigured) {
+    return res.status(503).json({
+      ok: false,
+      error: "PUSH_NOT_CONFIGURED",
+      sent: 0,
+      total: subscriptions.length
+    });
+  }
+
   let sent = 0;
 
   for (const subscription of [...subscriptions]) {
@@ -3663,7 +3869,7 @@ app.post("/api/test-push", async (req, res) => {
   }
 
   res.json({
-    ok: true,
+    ok: sent > 0,
     sent,
     total: subscriptions.length
   });
@@ -3722,6 +3928,13 @@ app.use((error, req, res, next) => {
 
   if (res.headersSent) {
     return next(error);
+  }
+
+  if (error instanceof SyntaxError && error.status === 400) {
+    return res.status(400).json({
+      ok: false,
+      error: "INVALID_JSON_BODY"
+    });
   }
 
   res.status(500).json({
@@ -3791,7 +4004,11 @@ const server = app.listen(PORT, () => {
 
   console.log("DEMO TRADING: false");
 
+  console.log("VAPID CONFIGURED:", vapidConfigured);
+
   console.log("PUSH SUBSCRIPTIONS:", subscriptions.length);
+
+  console.log("PUSH HISTORY:", pushNotified.length);
 
   console.log("====================================");
 
@@ -3820,9 +4037,12 @@ function shutdown(signal) {
     process.exit(0);
   });
 
+  // در صورت گیرکردن درخواست خارجی، سرور برای همیشه باز نمی‌ماند.
   setTimeout(() => {
-    process.exit(0);
-  }, 10000).unref();
+    console.error("FORCED SHUTDOWN");
+
+    process.exit(1);
+  }, 30000).unref();
 }
 
 process.on("SIGTERM", () => {
