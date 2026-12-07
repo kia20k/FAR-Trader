@@ -1953,51 +1953,85 @@ function calculateMarketRoom(
 }
 
 // ======================================================
-// PRICE ROUNDING
+// PRICE ROUNDING — SCIENTIFIC NOTATION SAFE
 // ======================================================
 
 function getTickDecimals(tick) {
-  const text = String(tick);
+  const text = String(tick).trim().toLowerCase();
 
-  if (!text.includes(".")) return 0;
+  if (!text || !Number.isFinite(Number(text))) {
+    return 0;
+  }
 
-  return Math.min(
-    12,
-    text.split(".")[1].length
+  const [mantissa, exponentText] = text.split("e");
+
+  const mantissaDecimals = mantissa.includes(".")
+    ? mantissa.split(".")[1].length
+    : 0;
+
+  const exponent = exponentText
+    ? Number(exponentText)
+    : 0;
+
+  if (!Number.isFinite(exponent)) return 0;
+
+  return Math.max(
+    0,
+    Math.min(12, mantissaDecimals - exponent)
   );
 }
 
 function roundPriceToTick(
   value,
   tick,
-  mode = "nearest"
+  mode = "nearest",
+  rawTick = null
 ) {
+  const price = Number(value);
+  const tickNumber = Number(tick);
+
   if (
-    !Number.isFinite(value) ||
-    !Number.isFinite(tick) ||
-    tick <= 0
+    !Number.isFinite(price) ||
+    !Number.isFinite(tickNumber) ||
+    tickNumber <= 0 ||
+    price <= 0
   ) {
     return 0;
   }
 
-  const units = value / tick;
+  const units = price / tickNumber;
+
+  if (!Number.isFinite(units)) return 0;
+
+  // خطای ممیز شناور متناسب با اندازه عدد
+  const epsilon =
+    Number.EPSILON *
+    Math.max(1, Math.abs(units)) *
+    4;
 
   let roundedUnits;
 
   if (mode === "floor") {
-    roundedUnits = Math.floor(units + 1e-10);
+    roundedUnits = Math.floor(units + epsilon);
 
   } else if (mode === "ceil") {
-    roundedUnits = Math.ceil(units - 1e-10);
+    roundedUnits = Math.ceil(units - epsilon);
 
   } else {
     roundedUnits = Math.round(units);
   }
 
-  return round(
-    roundedUnits * tick,
-    getTickDecimals(tick)
+  const result = roundedUnits * tickNumber;
+
+  if (!Number.isFinite(result) || result <= 0) {
+    return 0;
+  }
+
+  const decimals = getTickDecimals(
+    rawTick || tickNumber
   );
+
+  return Number(result.toFixed(decimals));
 }
 
 // ======================================================
