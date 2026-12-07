@@ -4085,7 +4085,7 @@ app.post("/api/unsubscribe", unsubscribeRateLimit, (req, res) => {
 // TEST PUSH
 // ======================================================
 
-app.post("/api/test-push", async (req, res) => {
+app.post("/api/test-push", testPushRateLimit, async (req, res) => {
   if (!vapidConfigured) {
     return res.status(503).json({
       ok: false,
