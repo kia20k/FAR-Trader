@@ -4012,7 +4012,7 @@ function isValidPushSubscription(subscription) {
   return true;
 }
 // ======================================================
-// PUSH SUBSCRIPTION
+// SUBSCRIPTION
 // ======================================================
 
 app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
@@ -4025,31 +4025,32 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
     });
   }
 
-const index = subscriptions.findIndex(
-s => s.endpoint === subscription.endpoint
-);
+  const index = subscriptions.findIndex(
+    s => s.endpoint === subscription.endpoint
+  );
 
-if (index < 0 && subscriptions.length >= 200) {
-return res.status(429).json({
-ok: false,
-error: "SUBSCRIPTION_LIMIT_REACHED",
-maximum: 200
-});
-}
+  if (index < 0 && subscriptions.length >= 200) {
+    return res.status(429).json({
+      ok: false,
+      error: "SUBSCRIPTION_LIMIT_REACHED",
+      maximum: 200
+    });
+  }
 
-if (index >= 0) {
-subscriptions[index] = subscription;
-} else {
-subscriptions.push(subscription);
-}
+  if (index >= 0) {
+    subscriptions[index] = subscription;
+  } else {
+    subscriptions.push(subscription);
+  }
 
-const saved = saveSubscriptions();
+  const saved = saveSubscriptions();
 
-return res.json({
-ok: saved,
-subscribed: saved,
-total: subscriptions.length,
-persisted: saved
+  return res.json({
+    ok: saved,
+    subscribed: saved,
+    total: subscriptions.length,
+    persisted: saved
+  });
 });
 // ======================================================
 // REMOVE PUSH SUBSCRIPTION
