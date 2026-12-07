@@ -2058,7 +2058,8 @@ function calculateTradeLevels({
     };
   }
 
-  const tick = instrument?.tickSize || 0;
+  const tick = Number(instrument?.tickSize || 0);
+const rawTick = instrument?.tickSizeRaw || String(tick);
 
   if (tick <= 0) {
     return {
