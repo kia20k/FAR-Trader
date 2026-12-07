@@ -863,6 +863,7 @@ async function getInstrumentUniverse() {
           settleCoin: item.settleCoin,
 
           tickSize: safeNumber(price.tickSize),
+tickSizeRaw: String(price.tickSize || ""),
 
           qtyStep: safeNumber(lot.qtyStep),
 
