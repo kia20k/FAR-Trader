@@ -2112,16 +2112,18 @@ const rawTick = instrument?.tickSizeRaw || String(tick);
   const direction = side === "BUY" ? 1 : -1;
 
   const entryRounded = roundPriceToTick(
-    entry,
-    tick,
-    "nearest"
-  );
+  entry,
+  tick,
+  "nearest",
+  rawTick
+);
 
-  const slRounded = roundPriceToTick(
-    sl,
-    tick,
-    side === "BUY" ? "floor" : "ceil"
-  );
+const slRounded = roundPriceToTick(
+  sl,
+  tick,
+  side === "BUY" ? "floor" : "ceil",
+  rawTick
+);
 
   if (
     !isValidPrice(entryRounded) ||
