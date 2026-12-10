@@ -4009,8 +4009,9 @@ async function runScan() {
   }
 }
 
+
 // ======================================================
-// AUTO SCAN TIMER
+// AUTO SCAN TIMER — 60 SECONDS AFTER SCAN COMPLETION
 // ======================================================
 
 function scheduleNextScan() {
@@ -4018,18 +4019,11 @@ function scheduleNextScan() {
 
   if (scanTimer) {
     clearTimeout(scanTimer);
+    scanTimer = null;
   }
 
-  const lastStart = scanStartedAt
-    ? new Date(scanStartedAt).getTime()
-    : now();
-
-  const elapsed = now() - lastStart;
-
-  const delay = Math.max(
-    0,
-    SCAN_INTERVAL_MS - elapsed
-  );
+  // Wait a full 60 seconds after the previous scan completes.
+  const delay = SCAN_INTERVAL_MS;
 
   nextScheduledScanAt =
     new Date(now() + delay).toISOString();
