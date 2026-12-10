@@ -2932,12 +2932,13 @@ async function analyzeSymbol(symbol) {
             reason: "TECHNICAL_FILTER_NOT_READY"
           };
 
-    if (
+        if (
       technicalCondition &&
       levels.valid &&
       !marketRoom.valid
     ) {
       d.marketFilterRejected++;
+      d.marketRoomRejected++;
     }
 
     const technicalReady =
