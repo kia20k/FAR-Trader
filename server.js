@@ -131,6 +131,12 @@ const scanRateLimit = rateLimit({
   maxRequests: 1
 });
 
+const demoPermissionRateLimit = rateLimit({
+  keyPrefix: "demo-permissions",
+  windowMs: 60 * 1000,
+  maxRequests: 1
+});
+
 const testPushRateLimit = rateLimit({
   keyPrefix: "test-push",
   windowMs: 60 * 1000,
@@ -155,6 +161,12 @@ const unsubscribeRateLimit = rateLimit({
 const PORT = Number(process.env.PORT || 3000);
 
 const BYBIT_BASE_URL = "https://api-demo.bybit.com";
+
+// Private API credentials are read only from Render environment variables.
+// Never log or return these values to clients.
+const BYBIT_API_KEY = process.env.BYBIT_API_KEY || "";
+const BYBIT_API_SECRET = process.env.BYBIT_API_SECRET || "";
+const BYBIT_RECV_WINDOW = "5000";
 
 const DEMO_TRADING = false;
 const AUTO_TRADING = false;
@@ -658,6 +670,76 @@ async function fetchJSON(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ======================================================
+// BYBIT PRIVATE AUTH — READ-ONLY API KEY PERMISSION CHECK
+// ======================================================
+
+async function getBybitDemoApiKeyInfo() {
+  if (!BYBIT_API_KEY || !BYBIT_API_SECRET) {
+    const error = new Error("BYBIT_API_CREDENTIALS_MISSING");
+    error.code = "BYBIT_API_CREDENTIALS_MISSING";
+    throw error;
+  }
+
+  // Fail closed: this check is hard-locked to the official Demo REST host.
+  if (BYBIT_BASE_URL !== "https://api-demo.bybit.com") {
+    const error = new Error("BYBIT_DEMO_HOST_MISMATCH");
+    error.code = "BYBIT_DEMO_HOST_MISMATCH";
+    throw error;
+  }
+
+  const timestamp = String(Date.now());
+  const queryString = "";
+  const preSign = timestamp + BYBIT_API_KEY + BYBIT_RECV_WINDOW + queryString;
+  const signature = crypto
+    .createHmac("sha256", BYBIT_API_SECRET)
+    .update(preSign)
+    .digest("hex");
+
+  const response = await fetchJSON(
+    `${BYBIT_BASE_URL}/v5/user/query-api`,
+    {
+      method: "GET",
+      headers: {
+        "X-BAPI-API-KEY": BYBIT_API_KEY,
+        "X-BAPI-TIMESTAMP": timestamp,
+        "X-BAPI-RECV-WINDOW": BYBIT_RECV_WINDOW,
+        "X-BAPI-SIGN": signature
+      }
+    },
+    12000
+  );
+
+  if (!response || Number(response.retCode) !== 0 || !response.result) {
+    const error = new Error("BYBIT_API_PERMISSION_QUERY_FAILED");
+    error.code = "BYBIT_API_PERMISSION_QUERY_FAILED";
+    error.bybitRetCode = Number.isFinite(Number(response?.retCode))
+      ? Number(response.retCode)
+      : null;
+    throw error;
+  }
+
+  // Return only permission metadata. Never expose apiKey, secret, or raw response.
+  const permissions = response.result.permissions || {};
+  const contractTrade = Array.isArray(permissions.ContractTrade)
+    ? permissions.ContractTrade
+    : [];
+
+  const readOnly = Number(response.result.readOnly) === 1;
+  const orderPermission = contractTrade.includes("Order");
+  const positionPermission = contractTrade.includes("Position");
+
+  return {
+    valid: true,
+    readOnly,
+    orderPermission,
+    positionPermission,
+    canTrade: !readOnly && orderPermission && positionPermission,
+    keyType: "HMAC_SYSTEM_GENERATED",
+    endpoint: BYBIT_BASE_URL
+  };
 }
 
 // ======================================================
@@ -4124,19 +4206,53 @@ app.post("/api/test-push", testPushRateLimit, async (req, res) => {
 });
 
 // ======================================================
-// DEMO STATUS — TRADING DISABLED
+// DEMO STATUS — READ-ONLY PERMISSION CHECK; ORDERING DISABLED
 // ======================================================
 
-app.get("/api/demo-status", async (req, res) => {
-  res.json({
-    ok: false,
+app.get("/api/demo-status", demoPermissionRateLimit, async (req, res) => {
+  try {
+    const permissionInfo = await getBybitDemoApiKeyInfo();
 
-    demoTrading: false,
+    res.json({
+      ok: true,
+      connection: "CONNECTED_TO_BYBIT_DEMO",
+      credentialsValid: true,
+      keyType: permissionInfo.keyType,
+      readOnly: permissionInfo.readOnly,
+      permissions: {
+        contractOrder: permissionInfo.orderPermission,
+        contractPosition: permissionInfo.positionPermission
+      },
+      permissionsReadyForTrading: permissionInfo.canTrade,
+      accountPositionMode: "HEDGE_CONFIGURED_BY_USER",
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED_PENDING_SEPARATE_VALIDATION",
+      endpoint: BYBIT_BASE_URL
+    });
 
-    autoTrading: false,
+  } catch (error) {
+    const missingCredentials = error.code === "BYBIT_API_CREDENTIALS_MISSING";
+    const hostMismatch = error.code === "BYBIT_DEMO_HOST_MISMATCH";
 
-    message: "TRADING_DISABLED_PERMANENTLY"
-  });
+    res.status(missingCredentials ? 503 : 502).json({
+      ok: false,
+      connection: "NOT_VERIFIED",
+      credentialsConfigured: Boolean(BYBIT_API_KEY && BYBIT_API_SECRET),
+      error: missingCredentials
+        ? "BYBIT_API_CREDENTIALS_MISSING"
+        : hostMismatch
+          ? "BYBIT_DEMO_HOST_MISMATCH"
+          : "BYBIT_PERMISSION_CHECK_FAILED",
+      bybitRetCode: Number.isFinite(Number(error.bybitRetCode))
+        ? Number(error.bybitRetCode)
+        : null,
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED",
+      endpoint: BYBIT_BASE_URL
+    });
+  }
 });
 
 // ======================================================
