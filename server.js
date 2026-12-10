@@ -13,6 +13,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const webpush = require("web-push");
+const { Pool } = require("pg");
 
 const app = express();
 
@@ -165,6 +166,21 @@ const unsubscribeRateLimit = rateLimit({
 // ======================================================
 
 const PORT = Number(process.env.PORT || 3000);
+const DATABASE_URL = String(process.env.DATABASE_URL || "").trim();
+
+// Neon PostgreSQL is the permanent primary store. Keep the pool small for
+// the free tier and never fall back to ephemeral local writes.
+const dbPool = new Pool({
+  connectionString: DATABASE_URL || undefined,
+  max: 2,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 20000,
+  keepAlive: true
+});
+
+let databaseReady = false;
+let databaseError = DATABASE_URL ? null : "DATABASE_URL_MISSING";
+let server = null;
 
 const BYBIT_BASE_URL = "https://api-demo.bybit.com";
 
@@ -448,92 +464,283 @@ function loadJSON(file, fallback = []) {
   }
 }
 
-function saveJSON(file, data) {
-  const tempFile = `${file}.tmp`;
+// Local JSON files are read only once as a one-time migration source.
+// All ongoing reads and writes use Neon PostgreSQL.
+const legacyProLedger = loadJSON(PRO_LEDGER_FILE, []);
+const legacyAiLedger = loadJSON(AI_LEDGER_FILE, []);
+const legacySubscriptions = loadJSON(SUBSCRIPTIONS_FILE, []);
+const legacyPushNotified = loadJSON(PUSH_NOTIFIED_FILE, []);
 
-  try {
-    fs.writeFileSync(
-      tempFile,
-      JSON.stringify(data, null, 2),
-      "utf8"
-    );
-
-    fs.renameSync(tempFile, file);
-
-    return true;
-
-  } catch (error) {
-    console.error(
-      "JSON SAVE ERROR:",
-      file,
-      error.message
-    );
-
-    try {
-      if (fs.existsSync(tempFile)) {
-        fs.unlinkSync(tempFile);
-      }
-    } catch {}
-
-    return false;
-  }
-}
-
-let proLedger = loadJSON(PRO_LEDGER_FILE, []);
-
-let aiLedger = loadJSON(AI_LEDGER_FILE, []);
-
-subscriptions = loadJSON(
-  SUBSCRIPTIONS_FILE,
-  []
-);
-
-// نگهداری تاریخچه اعلان‌ها برای جلوگیری از اعلان تکراری
-let pushNotified = loadJSON(
-  PUSH_NOTIFIED_FILE,
-  []
-);
+let proLedger = [];
+let aiLedger = [];
+subscriptions = [];
+let pushNotified = [];
 
 const MAX_PUSH_HISTORY = 5000;
-
-function saveLedgers() {
-  saveJSON(PRO_LEDGER_FILE, proLedger);
-  saveJSON(AI_LEDGER_FILE, aiLedger);
-}
-
-function saveSubscriptions() {
-  return saveJSON(
-    SUBSCRIPTIONS_FILE,
-    subscriptions
-  );
-}
-
-function savePushNotified() {
-  return saveJSON(
-    PUSH_NOTIFIED_FILE,
-    pushNotified
-  );
-}
+const MAX_SCAN_HISTORY = 100;
+const MAX_LEDGER_ROWS = 1000;
 
 function getEngineLedger(engine) {
   if (engine === "PRO") return proLedger;
-
   if (engine === "AI_IDEA") return aiLedger;
-
   throw new Error("INVALID_ENGINE");
 }
 
-function addLedgerEntry(engine, entry) {
+async function addLedgerEntry(engine, entry) {
   const ledger = getEngineLedger(engine);
-
-  ledger.push({
+  const record = {
+    ...(entry && typeof entry === "object" ? entry : {}),
     id: crypto.randomUUID(),
     engine,
-    createdAt: new Date().toISOString(),
-    ...entry
-  });
+    createdAt: new Date().toISOString()
+  };
 
-  saveLedgers();
+  await dbPool.query(
+    `INSERT INTO farogh_ledgers (id, engine, created_at, payload)
+     VALUES ($1, $2, $3, $4::jsonb)
+     ON CONFLICT (id) DO NOTHING`,
+    [record.id, engine, record.createdAt, JSON.stringify(record)]
+  );
+
+  ledger.unshift(record);
+  if (ledger.length > MAX_LEDGER_ROWS) ledger.length = MAX_LEDGER_ROWS;
+  return record;
+}
+
+async function upsertSubscription(subscription) {
+  await dbPool.query(
+    `INSERT INTO farogh_push_subscriptions (endpoint, subscription, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (endpoint) DO UPDATE
+       SET subscription = EXCLUDED.subscription,
+           updated_at = NOW()`,
+    [subscription.endpoint, JSON.stringify(subscription)]
+  );
+}
+
+async function deleteSubscription(endpoint) {
+  await dbPool.query(
+    "DELETE FROM farogh_push_subscriptions WHERE endpoint = $1",
+    [endpoint]
+  );
+}
+
+async function persistPushNotification(key) {
+  await dbPool.query(
+    `INSERT INTO farogh_push_notifications (notification_key)
+     VALUES ($1)
+     ON CONFLICT (notification_key) DO NOTHING`,
+    [key]
+  );
+
+  await dbPool.query(
+    `DELETE FROM farogh_push_notifications
+     WHERE notification_key IN (
+       SELECT notification_key
+       FROM farogh_push_notifications
+       ORDER BY created_at DESC
+       OFFSET $1
+     )`,
+    [MAX_PUSH_HISTORY]
+  );
+}
+
+async function persistScanHistory() {
+  const completedAt = new Date().toISOString();
+  const payload = {
+    lastScanTime,
+    scanDurationMs,
+    scanTotalSymbols,
+    scanCompletedSymbols,
+    signals,
+    proSignals,
+    aiIdeas,
+    stats
+  };
+
+  await dbPool.query(
+    `INSERT INTO farogh_scan_history
+       (started_at, completed_at, duration_ms, payload)
+     VALUES ($1, $2, $3, $4::jsonb)`,
+    [scanStartedAt || completedAt, completedAt, scanDurationMs, JSON.stringify(payload)]
+  );
+
+  await dbPool.query(
+    `DELETE FROM farogh_scan_history
+     WHERE id IN (
+       SELECT id FROM farogh_scan_history
+       ORDER BY id DESC
+       OFFSET $1
+     )`,
+    [MAX_SCAN_HISTORY]
+  );
+}
+
+async function initializeDatabase() {
+  if (!DATABASE_URL) {
+    throw new Error("DATABASE_URL_MISSING_NEON_REQUIRED");
+  }
+
+  const client = await dbPool.connect();
+  try {
+    await client.query("SELECT 1");
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS farogh_ledgers (
+        id TEXT PRIMARY KEY,
+        engine TEXT NOT NULL CHECK (engine IN ('PRO', 'AI_IDEA')),
+        created_at TIMESTAMPTZ NOT NULL,
+        payload JSONB NOT NULL
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS farogh_ledgers_engine_created_idx
+      ON farogh_ledgers (engine, created_at DESC)
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS farogh_push_subscriptions (
+        endpoint TEXT PRIMARY KEY,
+        subscription JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS farogh_push_notifications (
+        notification_key TEXT PRIMARY KEY,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS farogh_scan_history (
+        id BIGSERIAL PRIMARY KEY,
+        started_at TIMESTAMPTZ NOT NULL,
+        completed_at TIMESTAMPTZ NOT NULL,
+        duration_ms BIGINT NOT NULL,
+        payload JSONB NOT NULL
+      )
+    `);
+
+    // One-time, non-destructive import from any legacy local JSON data.
+    for (const [engine, rows] of [["PRO", legacyProLedger], ["AI_IDEA", legacyAiLedger]]) {
+      const engineCount = await client.query(
+        "SELECT COUNT(*)::int AS count FROM farogh_ledgers WHERE engine = $1",
+        [engine]
+      );
+      if (Number(engineCount.rows[0]?.count || 0) !== 0) continue;
+
+      for (const row of rows) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+        const id = String(row.id || crypto.randomUUID());
+        const createdAt = Number.isFinite(Date.parse(row.createdAt))
+          ? new Date(row.createdAt).toISOString()
+          : new Date().toISOString();
+        const record = { ...row, id, engine, createdAt };
+        await client.query(
+          `INSERT INTO farogh_ledgers (id, engine, created_at, payload)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (id) DO NOTHING`,
+          [id, engine, createdAt, JSON.stringify(record)]
+        );
+      }
+    }
+
+    const subscriptionCount = await client.query(
+      "SELECT COUNT(*)::int AS count FROM farogh_push_subscriptions"
+    );
+    if (Number(subscriptionCount.rows[0]?.count || 0) === 0) {
+      for (const subscription of legacySubscriptions) {
+        if (!subscription || typeof subscription.endpoint !== "string") continue;
+        await client.query(
+          `INSERT INTO farogh_push_subscriptions (endpoint, subscription)
+           VALUES ($1, $2::jsonb)
+           ON CONFLICT (endpoint) DO NOTHING`,
+          [subscription.endpoint, JSON.stringify(subscription)]
+        );
+      }
+    }
+
+    const notificationCount = await client.query(
+      "SELECT COUNT(*)::int AS count FROM farogh_push_notifications"
+    );
+    if (Number(notificationCount.rows[0]?.count || 0) === 0) {
+      for (const key of legacyPushNotified.slice(-MAX_PUSH_HISTORY)) {
+        if (typeof key !== "string" || !key) continue;
+        await client.query(
+          `INSERT INTO farogh_push_notifications (notification_key)
+           VALUES ($1)
+           ON CONFLICT (notification_key) DO NOTHING`,
+          [key]
+        );
+      }
+    }
+
+    const [proRows, aiRows, subscriptionRows, notificationRows, latestScan] = await Promise.all([
+      client.query(
+        "SELECT payload FROM farogh_ledgers WHERE engine = 'PRO' ORDER BY created_at DESC LIMIT $1",
+        [MAX_LEDGER_ROWS]
+      ),
+      client.query(
+        "SELECT payload FROM farogh_ledgers WHERE engine = 'AI_IDEA' ORDER BY created_at DESC LIMIT $1",
+        [MAX_LEDGER_ROWS]
+      ),
+      client.query(
+        "SELECT subscription FROM farogh_push_subscriptions ORDER BY updated_at DESC LIMIT 200"
+      ),
+      client.query(
+        "SELECT notification_key FROM farogh_push_notifications ORDER BY created_at DESC LIMIT $1",
+        [MAX_PUSH_HISTORY]
+      ),
+      client.query(
+        "SELECT payload FROM farogh_scan_history ORDER BY id DESC LIMIT 1"
+      )
+    ]);
+
+    proLedger = proRows.rows.map(row => row.payload);
+    aiLedger = aiRows.rows.map(row => row.payload);
+    subscriptions = subscriptionRows.rows.map(row => row.subscription);
+    pushNotified = notificationRows.rows.map(row => row.notification_key);
+
+    const savedScan = latestScan.rows[0]?.payload;
+    if (savedScan && typeof savedScan === "object") {
+      signals = Array.isArray(savedScan.signals) ? savedScan.signals : [];
+      proSignals = Array.isArray(savedScan.proSignals) ? savedScan.proSignals : [];
+      aiIdeas = Array.isArray(savedScan.aiIdeas) ? savedScan.aiIdeas : [];
+      lastScanTime = savedScan.lastScanTime || null;
+      scanDurationMs = safeNumber(savedScan.scanDurationMs);
+      scanTotalSymbols = safeNumber(savedScan.scanTotalSymbols);
+      scanCompletedSymbols = safeNumber(savedScan.scanCompletedSymbols);
+      if (savedScan.stats && typeof savedScan.stats === "object") {
+        stats.scans = safeNumber(savedScan.stats.scans);
+        stats.proSignals = safeNumber(savedScan.stats.proSignals);
+        stats.aiIdeas = safeNumber(savedScan.stats.aiIdeas);
+        stats.tradesOpened = safeNumber(savedScan.stats.tradesOpened);
+        stats.tradesSkipped = safeNumber(savedScan.stats.tradesSkipped);
+        stats.aiErrors = safeNumber(savedScan.stats.aiErrors);
+        stats.apiErrors = safeNumber(savedScan.stats.apiErrors);
+        if (savedScan.stats.diagnostics && typeof savedScan.stats.diagnostics === "object") {
+          stats.diagnostics = {
+            ...createDiagnostics(),
+            ...savedScan.stats.diagnostics
+          };
+        }
+      }
+    }
+
+    databaseReady = true;
+    databaseError = null;
+    console.log("NEON DATABASE: CONNECTED; PRIMARY STORAGE READY");
+    console.log("NEON LEDGERS:", proLedger.length, aiLedger.length);
+    console.log("NEON PUSH SUBSCRIPTIONS:", subscriptions.length);
+    console.log("NEON PUSH HISTORY:", pushNotified.length);
+
+  } catch (error) {
+    databaseReady = false;
+    databaseError = error.message;
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 // ======================================================
@@ -1804,7 +2011,9 @@ function analyzeStructure15M(candles) {
   const previousLow =
     swingsLow.at(-2)?.price || lastLow;
 
-  const recent = candles.slice(-40);
+  // Exclude the latest 15M candle from range boundaries. Its own high/low
+  // is not a pre-existing resistance/support level for the current entry.
+  const recent = candles.slice(-41, -1);
 
   const support = Math.min(
     ...recent.map(c => c.low)
@@ -2687,7 +2896,6 @@ async function analyzeSymbol(symbol) {
 
     } else if (!marketRoom.valid) {
       rejectionReason = marketRoom.reason;
-      d.marketRoomRejected++;
     }
 
     return {
@@ -3302,7 +3510,13 @@ async function sendPush(subscription, payload) {
         s => s.endpoint !== subscription.endpoint
       );
 
-      saveSubscriptions();
+      try {
+        await deleteSubscription(subscription.endpoint);
+      } catch (dbError) {
+        databaseReady = false;
+        databaseError = dbError.message;
+        console.error("NEON SUBSCRIPTION DELETE ERROR:", dbError.message);
+      }
     }
 
     return false;
@@ -3414,7 +3628,13 @@ async function notifyProSignal(signal) {
         );
       }
 
-      savePushNotified();
+      try {
+        await persistPushNotification(subscriptionNotificationKey);
+      } catch (dbError) {
+        databaseReady = false;
+        databaseError = dbError.message;
+        console.error("NEON PUSH HISTORY ERROR:", dbError.message);
+      }
 
     } else {
       failed++;
@@ -3652,6 +3872,16 @@ async function runScan() {
 
     console.log("AI IDEAS:", aiIdeas.length);
 
+    try {
+      await persistScanHistory();
+      databaseReady = true;
+      databaseError = null;
+    } catch (dbError) {
+      databaseReady = false;
+      databaseError = dbError.message;
+      console.error("NEON SCAN HISTORY SAVE ERROR:", dbError.message);
+    }
+
     return {
       ok: true,
 
@@ -3842,7 +4072,7 @@ app.get("/api/status", (req, res) => {
       symbols: scanTotalSymbols || 0,
 
       watchSignals:
-        currentProSignals + currentAiIdeas,
+        signals.filter(signal => signal.pro?.approved !== true).length,
 
       tradableSignals: currentProSignals,
 
@@ -3958,6 +4188,12 @@ app.get("/api/status", (req, res) => {
         subscriptions: subscriptions.length,
 
         notifiedHistory: pushNotified.length
+      },
+
+      persistence: {
+        provider: "NEON_POSTGRESQL",
+        ready: databaseReady,
+        error: databaseError
       }
     });
 
@@ -4197,7 +4433,7 @@ function isValidPushSubscription(subscription) {
 // SUBSCRIPTION
 // ======================================================
 
-app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
+app.post("/api/subscribe", subscribeRateLimit, async (req, res) => {
   const subscription = req.body;
 
   if (!isValidPushSubscription(subscription)) {
@@ -4219,26 +4455,40 @@ app.post("/api/subscribe", subscribeRateLimit, (req, res) => {
     });
   }
 
-  if (index >= 0) {
-    subscriptions[index] = subscription;
-  } else {
-    subscriptions.push(subscription);
+  try {
+    await upsertSubscription(subscription);
+
+    if (index >= 0) {
+      subscriptions[index] = subscription;
+    } else {
+      subscriptions.push(subscription);
+    }
+
+    databaseReady = true;
+    databaseError = null;
+
+    return res.json({
+      ok: true,
+      subscribed: true,
+      total: subscriptions.length,
+      persisted: true
+    });
+  } catch (error) {
+    databaseReady = false;
+    databaseError = error.message;
+    console.error("NEON SUBSCRIBE ERROR:", error.message);
+    return res.status(503).json({
+      ok: false,
+      error: "SUBSCRIPTION_STORAGE_UNAVAILABLE",
+      persisted: false
+    });
   }
-
-  const saved = saveSubscriptions();
-
-  return res.json({
-    ok: saved,
-    subscribed: saved,
-    total: subscriptions.length,
-    persisted: saved
-  });
 });
 // ======================================================
 // REMOVE PUSH SUBSCRIPTION
 // ======================================================
 
-app.post("/api/unsubscribe", unsubscribeRateLimit, (req, res) => {
+app.post("/api/unsubscribe", unsubscribeRateLimit, async (req, res) => {
   const endpoint = req.body?.endpoint;
 
   if (
@@ -4252,21 +4502,31 @@ app.post("/api/unsubscribe", unsubscribeRateLimit, (req, res) => {
     });
   }
 
-  const before = subscriptions.length;
+  try {
+    const before = subscriptions.length;
+    await deleteSubscription(endpoint);
 
-  subscriptions = subscriptions.filter(
-    s => s.endpoint !== endpoint
-  );
+    subscriptions = subscriptions.filter(
+      s => s.endpoint !== endpoint
+    );
 
-  const removed = subscriptions.length < before;
+    databaseReady = true;
+    databaseError = null;
 
-  const saved = saveSubscriptions();
-
-  res.json({
-    ok: saved,
-    removed,
-    total: subscriptions.length
-  });
+    return res.json({
+      ok: true,
+      removed: subscriptions.length < before,
+      total: subscriptions.length
+    });
+  } catch (error) {
+    databaseReady = false;
+    databaseError = error.message;
+    console.error("NEON UNSUBSCRIBE ERROR:", error.message);
+    return res.status(503).json({
+      ok: false,
+      error: "SUBSCRIPTION_STORAGE_UNAVAILABLE"
+    });
+  }
 });
 
 // ======================================================
@@ -4383,9 +4643,13 @@ async function getBybitDemoPositionMode(symbol) {
   )].sort((a, b) => a - b);
 
   let positionMode = "UNKNOWN";
-  if (positionIdxs.includes(1) && positionIdxs.includes(2) && !positionIdxs.includes(0)) {
+  const hasHedgeIndex = positionIdxs.includes(1) || positionIdxs.includes(2);
+
+  // Either 1 or 2 independently identifies a Hedge-side position.
+  // Requiring both would incorrectly return UNKNOWN when only one side is present.
+  if (hasHedgeIndex && !positionIdxs.includes(0)) {
     positionMode = "HEDGE";
-  } else if (positionIdxs.includes(0) && !positionIdxs.includes(1) && !positionIdxs.includes(2)) {
+  } else if (positionIdxs.includes(0) && !hasHedgeIndex) {
     positionMode = "ONE_WAY";
   }
 
@@ -4534,7 +4798,8 @@ app.get("/api/demo-status", demoPermissionRateLimit, async (req, res) => {
         contractPosition: permissionInfo.positionPermission
       },
       permissionsReadyForTrading: permissionInfo.canTrade,
-      accountPositionMode: "HEDGE_CONFIGURED_BY_USER",
+      accountPositionMode: "NOT_VERIFIED_BY_THIS_ENDPOINT",
+      positionModeCheckEndpoint: "/api/demo-position-mode",
       demoTrading: false,
       autoTrading: false,
       orderExecution: "DISABLED_PENDING_SEPARATE_VALIDATION",
@@ -4569,25 +4834,36 @@ app.get("/api/demo-status", demoPermissionRateLimit, async (req, res) => {
 // HEALTH CHECK
 // ======================================================
 
-app.get("/api/health", (req, res) => {
-  res.json({
-    ok: true,
+app.get("/api/health", async (req, res) => {
+  let dbConnected = false;
+  let dbError = null;
 
+  try {
+    await dbPool.query("SELECT 1");
+    dbConnected = true;
+    databaseReady = true;
+    databaseError = null;
+  } catch (error) {
+    dbError = error.message;
+    databaseReady = false;
+    databaseError = error.message;
+  }
+
+  return res.status(dbConnected ? 200 : 503).json({
+    ok: dbConnected,
     server: "ONLINE",
-
     scanning: isScanning,
-
     lastScanTime,
-
     lastScanError,
-
+    persistence: {
+      provider: "NEON_POSTGRESQL",
+      connected: dbConnected,
+      error: dbError
+    },
     uptimeSeconds: Math.floor(process.uptime()),
-
     memory: {
       rss: process.memoryUsage().rss,
-
       heapUsed: process.memoryUsage().heapUsed,
-
       heapTotal: process.memoryUsage().heapTotal
     }
   });
@@ -4621,7 +4897,17 @@ app.use((error, req, res, next) => {
 // SERVER START
 // ======================================================
 
-const server = app.listen(PORT, () => {
+async function bootServer() {
+  try {
+    await initializeDatabase();
+  } catch (error) {
+    console.error("FATAL: NEON DATABASE INITIALIZATION FAILED:", error.message);
+    try { await dbPool.end(); } catch {}
+    process.exit(1);
+    return;
+  }
+
+  server = app.listen(PORT, () => {
   console.log("====================================");
 
   console.log(" FAROGH TRADER PRO");
@@ -4687,7 +4973,10 @@ const server = app.listen(PORT, () => {
   console.log("====================================");
 
   startScanner();
-});
+  });
+}
+
+bootServer();
 
 // ======================================================
 // GRACEFUL SHUTDOWN
@@ -4705,11 +4994,27 @@ function shutdown(signal) {
     scanTimer = null;
   }
 
-  server.close(() => {
-    console.log("FAROGH TRADER PRO STOPPED");
+  const finishShutdown = async () => {
+    const scanWaitDeadline = now() + 25000;
+    while (isScanning && now() < scanWaitDeadline) {
+      await sleep(250);
+    }
 
+    try {
+      await dbPool.end();
+    } catch (error) {
+      console.error("DATABASE SHUTDOWN ERROR:", error.message);
+    }
+
+    console.log("FAROGH TRADER PRO STOPPED");
     process.exit(0);
-  });
+  };
+
+  if (server) {
+    server.close(finishShutdown);
+  } else {
+    finishShutdown();
+  }
 
   // در صورت گیرکردن درخواست خارجی، سرور برای همیشه باز نمی‌ماند.
   setTimeout(() => {
