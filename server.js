@@ -4306,6 +4306,155 @@ app.post("/api/test-push", testPushRateLimit, async (req, res) => {
 });
 
 // ======================================================
+// DEMO POSITION MODE — READ-ONLY VERIFICATION ONLY
+// Does not switch modes, place orders, or modify positions.
+// ======================================================
+
+const demoPositionModeRateLimit = rateLimit({
+  keyPrefix: "demo-position-mode",
+  windowMs: 60 * 1000,
+  maxRequests: 1
+});
+
+async function getBybitDemoPositionMode(symbol) {
+  if (BYBIT_BASE_URL !== "https://api-demo.bybit.com") {
+    const error = new Error("BYBIT_DEMO_HOST_MISMATCH");
+    error.code = "BYBIT_DEMO_HOST_MISMATCH";
+    throw error;
+  }
+
+  const keyInfo = await getBybitDemoApiKeyInfo();
+  if (!keyInfo.valid || keyInfo.readOnly !== true) {
+    const error = new Error("READ_ONLY_API_KEY_REQUIRED");
+    error.code = "READ_ONLY_API_KEY_REQUIRED";
+    error.keyReadOnly = keyInfo.readOnly === true;
+    throw error;
+  }
+
+  const params = new URLSearchParams({
+    category: "linear",
+    symbol
+  });
+  const queryString = params.toString();
+  const timestamp = String(Date.now());
+  const preSign = timestamp + BYBIT_API_KEY + BYBIT_RECV_WINDOW + queryString;
+  const signature = crypto
+    .createHmac("sha256", BYBIT_API_SECRET)
+    .update(preSign)
+    .digest("hex");
+
+  const response = await scheduleBybitRequest(() => fetchJSON(
+    `${BYBIT_BASE_URL}/v5/position/list?${queryString}`,
+    {
+      method: "GET",
+      headers: {
+        "X-BAPI-API-KEY": BYBIT_API_KEY,
+        "X-BAPI-TIMESTAMP": timestamp,
+        "X-BAPI-RECV-WINDOW": BYBIT_RECV_WINDOW,
+        "X-BAPI-SIGN": signature
+      }
+    },
+    BYBIT_TIMEOUT_MS
+  ));
+
+  if (!response || Number(response.retCode) !== 0 || !response.result) {
+    const error = new Error("BYBIT_POSITION_MODE_QUERY_FAILED");
+    error.code = "BYBIT_POSITION_MODE_QUERY_FAILED";
+    error.bybitRetCode = Number.isFinite(Number(response?.retCode))
+      ? Number(response.retCode)
+      : null;
+    throw error;
+  }
+
+  const positions = Array.isArray(response.result.list)
+    ? response.result.list
+    : null;
+
+  if (!positions) {
+    const error = new Error("BYBIT_POSITION_LIST_INVALID");
+    error.code = "BYBIT_POSITION_LIST_INVALID";
+    throw error;
+  }
+
+  const positionIdxs = [...new Set(
+    positions
+      .map(position => Number(position?.positionIdx))
+      .filter(index => Number.isInteger(index) && [0, 1, 2].includes(index))
+  )].sort((a, b) => a - b);
+
+  let positionMode = "UNKNOWN";
+  if (positionIdxs.includes(1) && positionIdxs.includes(2) && !positionIdxs.includes(0)) {
+    positionMode = "HEDGE";
+  } else if (positionIdxs.includes(0) && !positionIdxs.includes(1) && !positionIdxs.includes(2)) {
+    positionMode = "ONE_WAY";
+  }
+
+  return {
+    symbol,
+    category: "linear",
+    positionMode,
+    positionIdxs,
+    positionsReturned: positions.length,
+    endpoint: BYBIT_BASE_URL
+  };
+}
+
+app.get("/api/demo-position-mode", demoPositionModeRateLimit, async (req, res) => {
+  const symbol = String(req.query.symbol || "BTCUSDT").toUpperCase();
+
+  if (!/^[A-Z0-9]{2,30}USDT$/.test(symbol)) {
+    return res.status(400).json({
+      ok: false,
+      error: "INVALID_LINEAR_USDT_SYMBOL",
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED"
+    });
+  }
+
+  try {
+    const result = await getBybitDemoPositionMode(symbol);
+    return res.json({
+      ok: true,
+      connection: "CONNECTED_TO_BYBIT_DEMO",
+      modeStatus: result.positionMode === "UNKNOWN" ? "NOT_CONFIRMED" : "READ_SUCCESS",
+      symbol: result.symbol,
+      category: result.category,
+      positionMode: result.positionMode,
+      positionIdxs: result.positionIdxs,
+      positionsReturned: result.positionsReturned,
+      readOnly: true,
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED",
+      endpoint: result.endpoint
+    });
+  } catch (error) {
+    const code = error.code || "BYBIT_POSITION_MODE_QUERY_FAILED";
+    const missingCredentials = code === "BYBIT_API_CREDENTIALS_MISSING";
+    const readOnlyRequired = code === "READ_ONLY_API_KEY_REQUIRED";
+    return res.status(missingCredentials ? 503 : readOnlyRequired ? 403 : 502).json({
+      ok: false,
+      connection: "NOT_VERIFIED",
+      modeStatus: "READ_FAILED",
+      error: missingCredentials
+        ? "BYBIT_API_CREDENTIALS_MISSING"
+        : readOnlyRequired
+          ? "READ_ONLY_API_KEY_REQUIRED"
+          : code,
+      bybitRetCode: Number.isFinite(Number(error.bybitRetCode))
+        ? Number(error.bybitRetCode)
+        : null,
+      readOnly: typeof error.keyReadOnly === "boolean" ? error.keyReadOnly : null,
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED",
+      endpoint: BYBIT_BASE_URL
+    });
+  }
+});
+
+// ======================================================
 // DEMO WALLET BALANCE — READ-ONLY; NO TRADING OPERATIONS
 // ======================================================
 
