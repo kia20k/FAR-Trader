@@ -2291,11 +2291,11 @@ const bosChecks = [];
       .map(s => s.price),
 
     bosLevel,
-    bosTime,
-    bosSwingTime,
-    bosAgeCandles,
-
-    candleTime: candles.at(-1).time
+bosTime,
+bosSwingTime,
+bosAgeCandles,
+bosChecks,
+candleTime: candles.at(-1).time
   };
 }
 
