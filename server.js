@@ -2160,6 +2160,40 @@ const bosChecks = [];
         "LOW"
       );
 
+    bosChecks.push({
+      candleIndex: i,
+      candleTime: breakoutCandle.time,
+
+      previousClose: previousCandle.close,
+      breakoutClose: breakoutCandle.close,
+
+      confirmedHigh: confirmedHigh
+        ? {
+            price: confirmedHigh.price,
+            index: confirmedHigh.index
+          }
+        : null,
+
+      confirmedLow: confirmedLow
+        ? {
+            price: confirmedLow.price,
+            index: confirmedLow.index
+          }
+        : null,
+
+      bullishBreak: Boolean(
+        confirmedHigh &&
+        previousCandle.close <= confirmedHigh.price &&
+        breakoutCandle.close > confirmedHigh.price
+      ),
+
+      bearishBreak: Boolean(
+        confirmedLow &&
+        previousCandle.close >= confirmedLow.price &&
+        breakoutCandle.close < confirmedLow.price
+      )
+    });
+
     const bullishBreak =
       confirmedHigh &&
       previousCandle.close <= confirmedHigh.price &&
