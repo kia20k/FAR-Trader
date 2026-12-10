@@ -186,9 +186,91 @@ const BYBIT_BASE_URL = "https://api-demo.bybit.com";
 
 // Private API credentials are read only from Render environment variables.
 // Never log or return these values to clients.
+
 const BYBIT_API_KEY = process.env.BYBIT_API_KEY || "";
 const BYBIT_API_SECRET = process.env.BYBIT_API_SECRET || "";
 const BYBIT_RECV_WINDOW = "5000";
+
+// ADMIN API AUTH — SERVER SIDE ONLY
+const ADMIN_API_USER = String(process.env.ADMIN_API_USER || "");
+const ADMIN_API_PASSWORD = String(process.env.ADMIN_API_PASSWORD || "");
+
+function safeCredentialCompare(a, b) {
+  const hashA = crypto.createHash("sha256").update(String(a), "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(String(b), "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function requireAdminApiAuth(req, res, next) {
+  res.setHeader("Cache-Control", "no-store");
+
+  if (!ADMIN_API_USER || !ADMIN_API_PASSWORD) {
+    return res.status(503).json({
+      ok: false,
+      error: "ADMIN_API_AUTH_NOT_CONFIGURED"
+    });
+  }
+
+  if (!req.secure) {
+    return res.status(403).json({
+      ok: false,
+      error: "HTTPS_REQUIRED"
+    });
+  }
+
+  const header = req.get("authorization") || "";
+  const match = header.match(/^Basic\s+([A-Za-z0-9+/]+={0,2})$/i);
+
+  if (!match || match[1].length > 2048) {
+    res.setHeader(
+      "WWW-Authenticate",
+      'Basic realm="FAROGH Admin API", charset="UTF-8"'
+    );
+
+    return res.status(401).json({
+      ok: false,
+      error: "ADMIN_AUTH_REQUIRED"
+    });
+  }
+
+  let decoded;
+
+  try {
+    decoded = Buffer.from(match[1], "base64").toString("utf8");
+  } catch {
+    decoded = "";
+  }
+
+  const separator = decoded.indexOf(":");
+
+  if (separator < 0) {
+    return res.status(401).json({
+      ok: false,
+      error: "INVALID_ADMIN_CREDENTIALS"
+    });
+  }
+
+  const username = decoded.slice(0, separator);
+  const password = decoded.slice(separator + 1);
+
+  const validUser = safeCredentialCompare(username, ADMIN_API_USER);
+  const validPassword = safeCredentialCompare(password, ADMIN_API_PASSWORD);
+
+  if (!validUser || !validPassword) {
+    res.setHeader(
+      "WWW-Authenticate",
+      'Basic realm="FAROGH Admin API", charset="UTF-8"'
+    );
+
+    return res.status(401).json({
+      ok: false,
+      error: "INVALID_ADMIN_CREDENTIALS"
+    });
+  }
+
+  return next();
+}
+
 
 const DEMO_TRADING = false;
 const AUTO_TRADING = false;
