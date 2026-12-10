@@ -437,6 +437,21 @@ function createDiagnostics() {
     sellEntries: 0,
     waitEntries: 0,
 
+    buyBreakoutEntries: 0,
+    sellBreakoutEntries: 0,
+
+    buyPullbackEntries: 0,
+    sellPullbackEntries: 0,
+
+    bullishCandleTrue: 0,
+    bearishCandleTrue: 0,
+
+    bullishPullbackTrue: 0,
+    bearishPullbackTrue: 0,
+
+    rsiRejected: 0,
+    candlePatternRejected: 0,
+
     bullishBOS: 0,
     bearishBOS: 0,
     noBOS: 0,
