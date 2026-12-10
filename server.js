@@ -2127,7 +2127,7 @@ function analyzeStructure15M(candles) {
   let bosTime = null;
   let bosAgeCandles = null;
   let bosSwingTime = null;
-
+const bosChecks = [];
   const lookback = Math.max(
     1,
     Math.floor(Number(BOS_LOOKBACK_CANDLES) || 4)
