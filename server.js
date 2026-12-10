@@ -4865,7 +4865,7 @@ app.get("/api/demo-wallet-balance", demoWalletRateLimit, async (req, res) => {
 // DEMO STATUS — READ-ONLY PERMISSION CHECK; ORDERING DISABLED
 // ======================================================
 
-app.get("/api/demo-status", demoPermissionRateLimit, async (req, res) => {
+app.get("/api/demo-status", demoPermissionRateLimit, requireAdminApiAuth, async (req, res) => {
   try {
     const permissionInfo = await getBybitDemoApiKeyInfo();
 
