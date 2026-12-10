@@ -4745,7 +4745,7 @@ async function getBybitDemoPositionMode(symbol) {
   };
 }
 
-app.get("/api/demo-position-mode", demoPositionModeRateLimit, async (req, res) => {
+app.get("/api/demo-position-mode", demoPositionModeRateLimit, requireAdminApiAuth, async (req, res) => {
   const symbol = String(req.query.symbol || "BTCUSDT").toUpperCase();
 
   if (!/^[A-Z0-9]{2,30}USDT$/.test(symbol)) {
