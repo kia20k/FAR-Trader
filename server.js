@@ -137,6 +137,12 @@ const demoPermissionRateLimit = rateLimit({
   maxRequests: 1
 });
 
+const demoWalletRateLimit = rateLimit({
+  keyPrefix: "demo-wallet-balance",
+  windowMs: 60 * 1000,
+  maxRequests: 1
+});
+
 const testPushRateLimit = rateLimit({
   keyPrefix: "test-push",
   windowMs: 60 * 1000,
@@ -738,6 +744,100 @@ async function getBybitDemoApiKeyInfo() {
     positionPermission,
     canTrade: !readOnly && orderPermission && positionPermission,
     keyType: "HMAC_SYSTEM_GENERATED",
+    endpoint: BYBIT_BASE_URL
+  };
+}
+
+// ======================================================
+// BYBIT DEMO WALLET BALANCE — READ-ONLY USDT QUERY
+// ======================================================
+
+async function getBybitDemoUsdtBalance() {
+  if (BYBIT_BASE_URL !== "https://api-demo.bybit.com") {
+    const error = new Error("BYBIT_DEMO_HOST_MISMATCH");
+    error.code = "BYBIT_DEMO_HOST_MISMATCH";
+    throw error;
+  }
+
+  // Fail closed: only proceed when the key is confirmed valid and Read-Only.
+  const keyInfo = await getBybitDemoApiKeyInfo();
+
+  if (!keyInfo.valid || keyInfo.readOnly !== true) {
+    const error = new Error("READ_ONLY_API_KEY_REQUIRED");
+    error.code = "READ_ONLY_API_KEY_REQUIRED";
+    error.keyReadOnly = keyInfo.readOnly === true;
+    throw error;
+  }
+
+  const params = new URLSearchParams({
+    accountType: "UNIFIED",
+    coin: "USDT"
+  });
+  const queryString = params.toString();
+  const timestamp = String(Date.now());
+  const preSign = timestamp + BYBIT_API_KEY + BYBIT_RECV_WINDOW + queryString;
+  const signature = crypto
+    .createHmac("sha256", BYBIT_API_SECRET)
+    .update(preSign)
+    .digest("hex");
+
+  const response = await scheduleBybitRequest(() => fetchJSON(
+    `${BYBIT_BASE_URL}/v5/account/wallet-balance?${queryString}`,
+    {
+      method: "GET",
+      headers: {
+        "X-BAPI-API-KEY": BYBIT_API_KEY,
+        "X-BAPI-TIMESTAMP": timestamp,
+        "X-BAPI-RECV-WINDOW": BYBIT_RECV_WINDOW,
+        "X-BAPI-SIGN": signature
+      }
+    },
+    BYBIT_TIMEOUT_MS
+  ));
+
+  if (!response || Number(response.retCode) !== 0 || !response.result) {
+    const error = new Error("BYBIT_WALLET_BALANCE_QUERY_FAILED");
+    error.code = "BYBIT_WALLET_BALANCE_QUERY_FAILED";
+    error.bybitRetCode = Number.isFinite(Number(response?.retCode))
+      ? Number(response.retCode)
+      : null;
+    throw error;
+  }
+
+  const account = Array.isArray(response.result.list)
+    ? response.result.list.find(item => item?.accountType === "UNIFIED")
+    : null;
+  const usdt = Array.isArray(account?.coin)
+    ? account.coin.find(item => item?.coin === "USDT")
+    : null;
+
+  if (!account || !usdt) {
+    const error = new Error("BYBIT_USDT_BALANCE_NOT_RETURNED");
+    error.code = "BYBIT_USDT_BALANCE_NOT_RETURNED";
+    throw error;
+  }
+
+  const walletBalance = Number(usdt.walletBalance);
+  const coinEquity = Number(usdt.equity);
+  const accountEquity = Number(account.totalEquity);
+
+  if (
+    !Number.isFinite(walletBalance) ||
+    !Number.isFinite(coinEquity) ||
+    !Number.isFinite(accountEquity)
+  ) {
+    const error = new Error("BYBIT_USDT_BALANCE_INVALID_RESPONSE");
+    error.code = "BYBIT_USDT_BALANCE_INVALID_RESPONSE";
+    throw error;
+  }
+
+  return {
+    accountType: "UNIFIED",
+    coin: "USDT",
+    walletBalance: String(walletBalance),
+    coinEquity: String(coinEquity),
+    totalAccountEquity: String(accountEquity),
+    readOnly: true,
     endpoint: BYBIT_BASE_URL
   };
 }
@@ -4203,6 +4303,67 @@ app.post("/api/test-push", testPushRateLimit, async (req, res) => {
     sent,
     total: subscriptions.length
   });
+});
+
+// ======================================================
+// DEMO WALLET BALANCE — READ-ONLY; NO TRADING OPERATIONS
+// ======================================================
+
+app.get("/api/demo-wallet-balance", demoWalletRateLimit, async (req, res) => {
+  try {
+    const balance = await getBybitDemoUsdtBalance();
+
+    return res.json({
+      ok: true,
+      connection: "CONNECTED_TO_BYBIT_DEMO",
+      balanceStatus: "READ_SUCCESS",
+      accountType: balance.accountType,
+      coin: balance.coin,
+      walletBalance: balance.walletBalance,
+      coinEquity: balance.coinEquity,
+      totalAccountEquity: balance.totalAccountEquity,
+      readOnly: true,
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED",
+      endpoint: balance.endpoint
+    });
+
+  } catch (error) {
+    const code = error.code || "BYBIT_WALLET_BALANCE_QUERY_FAILED";
+    const missingCredentials = code === "BYBIT_API_CREDENTIALS_MISSING";
+    const hostMismatch = code === "BYBIT_DEMO_HOST_MISMATCH";
+    const readOnlyRequired = code === "READ_ONLY_API_KEY_REQUIRED";
+
+    return res.status(missingCredentials ? 503 : readOnlyRequired ? 403 : 502).json({
+      ok: false,
+      connection: "NOT_VERIFIED",
+      balanceStatus: readOnlyRequired
+        ? "BLOCKED_READ_ONLY_KEY_REQUIRED"
+        : code === "BYBIT_WALLET_BALANCE_QUERY_FAILED" && Number(error.bybitRetCode) === 10005
+          ? "PERMISSION_DENIED"
+          : "READ_FAILED",
+      error: missingCredentials
+        ? "BYBIT_API_CREDENTIALS_MISSING"
+        : hostMismatch
+          ? "BYBIT_DEMO_HOST_MISMATCH"
+          : readOnlyRequired
+            ? "READ_ONLY_API_KEY_REQUIRED"
+            : code === "BYBIT_WALLET_BALANCE_QUERY_FAILED"
+              ? "BYBIT_WALLET_BALANCE_QUERY_FAILED"
+              : code,
+      bybitRetCode: Number.isFinite(Number(error.bybitRetCode))
+        ? Number(error.bybitRetCode)
+        : null,
+      readOnly: typeof error.keyReadOnly === "boolean"
+        ? error.keyReadOnly
+        : null,
+      demoTrading: false,
+      autoTrading: false,
+      orderExecution: "DISABLED",
+      endpoint: BYBIT_BASE_URL
+    });
+  }
 });
 
 // ======================================================
