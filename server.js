@@ -3114,6 +3114,7 @@ async function analyzeSymbol(symbol) {
 
         bosLevel: structure.bosLevel,
         bosAgeCandles: structure.bosAgeCandles,
+       bosChecks: structure.bosChecks,
         current15mClose: structure.price,
 
         rejectionReason
