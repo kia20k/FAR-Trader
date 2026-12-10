@@ -4804,7 +4804,7 @@ app.get("/api/demo-position-mode", demoPositionModeRateLimit, async (req, res) =
 // DEMO WALLET BALANCE — READ-ONLY; NO TRADING OPERATIONS
 // ======================================================
 
-app.get("/api/demo-wallet-balance", demoWalletRateLimit, async (req, res) => {
+app.get("/api/demo-status", demoPermissionRateLimit, requireAdminApiAuth, async (req, res) => {
   try {
     const balance = await getBybitDemoUsdtBalance();
 
