@@ -3060,6 +3060,32 @@ async function analyzeSymbol(symbol) {
       rejectionReason = marketRoom.reason;
     }
 
+    // Per-symbol entry diagnostics — READ ONLY
+    if (isValidSide(side)) {
+      d.entryDiagnostics.push({
+        symbol,
+
+        side,
+        entryType: entry.entryType,
+        entryPrice: entry.entry,
+        rsi: entry.rsi,
+
+        trend: trend.trend,
+        trendMatches,
+
+        structure: structure.structure,
+        bullishBOS: structure.bullishBOS,
+        bearishBOS: structure.bearishBOS,
+        structureMatches,
+
+        bosLevel: structure.bosLevel,
+        bosAgeCandles: structure.bosAgeCandles,
+        current15mClose: structure.price,
+
+        rejectionReason
+      });
+    }
+
     return {
       symbol,
 
