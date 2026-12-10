@@ -436,7 +436,7 @@ function createDiagnostics() {
     buyEntries: 0,
     sellEntries: 0,
     waitEntries: 0,
-
+entryDiagnostics: [],
     buyBreakoutEntries: 0,
     sellBreakoutEntries: 0,
 
